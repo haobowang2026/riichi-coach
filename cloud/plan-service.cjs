@@ -108,6 +108,11 @@ function cleanBoard(x){
     if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
   }
   const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  if(x.s42Action!=null){
+    if(players!==4||event||typeof x.s42Action!=='string'||!/^(discard|riichi) (?:[0-9][mps]|[1-7]z)$/.test(x.s42Action)||
+       !board.hand.includes(x.s42Action.split(' ')[1]))invalid();
+    board.s42Action=action(x.s42Action);
+  }
   board.calls=list(x.calls||[],64,r=>{
     if(typeof r[3]!=='boolean')invalid();
     return [action(r[0]),integer(r[1],-1,13),integer(r[2],0,136),r[3],integer(r[4],0,8),integer(r[5],event==='eclipse'?-80:0,event==='eclipse'?180:100),r[6]===null?null:integer(r[6],0,r[2])];
@@ -207,6 +212,10 @@ function modelInput(board){
   const packet={round:'ESWN'[board.roundWind]+board.handNo,seat:board.seat,wind:'ESWN'[board.seatWind],
     scores:board.scores,behindFirst:gap,left:board.remaining,hand:packTiles(hand),
     doraIndicators:packTiles(board.doraIndicators),rivers:board.rivers.map(packTiles),choices};
+  if(board.s42Action){
+    packet.s42Move=moves.get(board.s42Action);
+    packet.marginOverBestOpponent=mine-Math.max(...board.scores.filter((_,i)=>i!==board.seat));
+  }
   if(board.eventRule)packet.eventRule=board.eventRule;
   if(board.eventRule&&Object.keys(board.eventContext||{}).length)packet.eventContext=board.eventContext;
   if(board.eventRule==='arcana')packet.spells=eventRules.cards(board.eventContext.spellCode).map((id,i)=>eventRules.spellHints[i][id-1]);
@@ -258,6 +267,7 @@ function modelInput(board){
 }
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
+  if(packet.s42Move)parts.push('s42Move is the verified four-player specialist choice. Weigh any switch against its safety, live waits and payout. With a large first-place lead, protect genbutsu against declared riichi unless the gain justifies exposure.');
   if(eventRules.instructions[packet.eventRule])parts.push(eventRules.instructions[packet.eventRule]);
   if(packet.eventMoves)parts.push('Event moves are locally verified options [ID, shape distance, unseen advancing copies when measured, conditional win points when measured]. Zero for an unmeasured figure is not evidence of zero chances. Choose only a listed ID.');
   if(packet.eventRule==='eclipse')parts.push('Dora Eclipse: 3 initial indicators, cap 5. Each ordinary successor dora +2, each tile identical to an indicator -1, red +1. Stack across indicators. doraLost is signed net value. Ura unknown (may help or hurt). Ordinary wins need yaku, at least 1 effective han; natural yakuman unaffected. Ron estimates already include visible modifiers.');

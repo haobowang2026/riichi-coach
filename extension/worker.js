@@ -212,7 +212,7 @@ function northBonus(s,seat){
   const n=s.kitaCounts?.[seat]||0;
   return s.players===3 && n?n*(1+tileCost('4z',s)):0;
 }
-importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','plan.js','archive-store.js');
+importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','s42-policy.js','plan.js','archive-store.js');
 function eventCandidates(s){
   const items=ruleCandidates(s);
   if(items.length<2)return items;
@@ -306,7 +306,7 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
         return {model,source:'订阅授权已保存，正在连接云端',retry:true,waiting:true};
       }
       const ok=await s42Native.warm();return {model:(ok?'S42 教练 ':'打点教练 ')+v,
-        source:!profile?'本机建议可用，正在重连订阅组件':ok?'四麻模型已连接':'本机快速建议可用',retry:!profile};
+        source:!profile?'本机建议可用，正在重连订阅组件':ok?'四麻模型已连接':'本机快速建议可用，正在连接 S42',retry:!profile||!ok};
     })().then(reply,()=>reply({model:'打点教练 '+chrome.runtime.getManifest().version,source:'本机快速建议可用，正在重连',retry:true}));return true;
   }
   if(!['rank','call','kan','kita','guide',...Object.keys(coachEvents.phases)].includes(s?.kind) || ![3,4].includes(s.players) || !Array.isArray(s.hand) || s.hand.length>(s.kind==='give'?17:14) ||

@@ -18,7 +18,7 @@ VERSION=json.loads((ROOT/'extension/manifest.json').read_text('utf8'))['version'
 MODEL_SHA='30381bf21389e2d25d3edf48fed11bf772336ef3daeee67d1bdae7fb9dd30cb4'
 ENCODER_SHA='09f986fb61f153a7e791068fe340540efa62a2d6558d49a4e1e0a8fa2cddcf94'
 EXTENSION_FILES=('manifest.json','archive-bridge.js','archive-store.js','coach-panel.js','event-rules.js','event-turns.js','feed.js',
-    'hand-coach.js','panel.js','plan-settings.js','plan.html','plan.js','s42.js','scoring.js','shanten.js','table-guide.js',
+    'hand-coach.js','panel.js','plan-settings.js','plan.html','plan.js','s42.js','s42-policy.js','scoring.js','shanten.js','table-guide.js',
     'trained.js','upgrade.html','upgrade.js','value-routes.js','worker.js','LICENSE')
 
 

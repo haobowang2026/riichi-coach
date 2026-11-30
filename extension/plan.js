@@ -222,7 +222,7 @@ function releaseCloud(ticket,sender){
   const t=planTickets.get(ticket);
   if(t && t.owner===ownerOf(sender))retireCloud(t);
 }
-function cloudTicket(s,items,options,history,start,owner){
+function cloudTicket(s,items,options,history,start,owner,defer=false){
   if(!planPipe.state.sharing)return {cloudNote:'套餐尚未授权'};
   if(planPipe.state.error)return {cloudNote:planPipe.state.error.message};
   if(!history)return {cloudNote:'当前手牌记录待同步'};
@@ -237,7 +237,7 @@ function cloudTicket(s,items,options,history,start,owner){
   for(const t of planTickets.values())if(now>=t.expiresAt || t.owner===owner)retireCloud(t);
   const t={id:crypto.randomUUID(),owner,generation:planGeneration,s,items,options,menu,start,history,expiresAt};
   planTickets.set(t.id,t);
-  if(s.cloudForeground===true)queueMicrotask(()=>startCloud(t));
+  if(s.cloudForeground===true&&!defer)queueMicrotask(()=>startCloud(t));
   return {cloudTicket:t.id,cloudWaitMs:Math.max(0,expiresAt-Date.now())};
 }
 async function prepareCloud(s,items,history,start,sender){
@@ -245,14 +245,33 @@ async function prepareCloud(s,items,history,start,sender){
   const synced=history?.events?.length && history.events.at(-1).step===s.step?history:null;
   const carried=planPipe.state?.sharing && synced && continuedMeld(s,items,options,synced,start,owner);
   if(carried)return carried;
-  const ticket=cloudTicket(s,items,options,synced,start,owner);
   const budget=Math.min(90,Math.max(0,(s.modelWaitMs??0)-(performance.now()-start)));
+  const available=s.players===4 && (!s.eventRule||coachEvents.ordinary(s.eventRule)) && synced && budget>=15 && options.length>1;
+  const mode=available?s42ReviewMode(s,items):null;
+  const consult=available&&(s.cloudForeground===true||!!mode);
+  // Reserve the original deadline before asking the specialist so a new turn
+  // can retire this one even while S42 is running. Other turns start both now.
+  const ticket=cloudTicket(s,items,options,synced,start,owner,!!mode);
+  const t=planTickets.get(ticket.cloudTicket);
   let preferred=null;
-  if(s.players===4 && (!s.eventRule||coachEvents.ordinary(s.eventRule)) && synced && s.cloudForeground===true && budget>=15 && options.length>1){
+  if(consult){
     const answer=await s42Native.ask({kind:s.kind,round:synced,seat:s.seat,hand:s.hand,step:s.step,options},budget).catch(()=>null);
     preferred=verifiedPick(s,items,answer,options);
   }
-  return {...decisionReply(s,items,preferred,start),...ticket};
+  const local=decisionReply(s,items,preferred,start);
+  if(mode&&t&&!t.retired&&t.generation===planGeneration){
+    let policy;
+    // Incomplete scoring evidence can still use the normal cloud comparison.
+    try{policy=assessS42(s,items,t.menu,mode,preferred,local);}catch{}
+    if(policy?.direct){retireCloud(t);return confirmedS42(local,policy);}
+    if(policy)t.specialist={local,policy};
+    if(preferred?.pick?.type===1){
+      const action=(preferred.reach?'riichi ':'discard ')+preferred.pick.tile;
+      if(t.menu.has(action))t.s42Action=action;
+    }
+    if(s.cloudForeground===true)setTimeout(()=>startCloud(t),0);
+  }
+  return {...local,...ticket};
 }
 async function takeCloud(ticket,sender){
   const t=planTickets.get(ticket);
@@ -269,6 +288,7 @@ async function fetchCloud(t){
   if(t.expiresAt-Date.now()<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
   const board=cloudBoard(t.s,t.items,t.menu,t.history),left=t.expiresAt-Date.now();
   if(left<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
+  if(t.s42Action)board.s42Action=t.s42Action;
   t.sent=true;
   const m=await planPipe.rpc({kind:'plan-choice',ticket:t.id,board,expiresAt:t.expiresAt},left);
   if(t.retired || t.generation!==planGeneration || !planPipe.state?.enabled)return {cloudNote:'本巡已结束'};
@@ -280,6 +300,10 @@ async function fetchCloud(t){
   if(!preferred)return {cloudNote:'云端动作未通过牌桌校验',cloudCode:'invalid_choice'};
   const requested=m.data.requestedModel||m.data.model;
   const reported=m.data.reportedModel||null;
+  const receipt={requested,reported,ms:m.data.ms,tier:m.data.reportedTier||null,transport:m.data.timing?.transport||null};
+  if(t.specialist?.policy.blocked.has(m.data.action)){
+    return confirmedS42(t.specialist.local,t.specialist.policy,{...receipt,action:m.data.action});
+  }
   const label=(reported||('请求 '+requested))+(['fast','priority'].includes(m.data.reportedTier)?' · Fast':'')+
     (t.s.players===3?' · 三麻':t.s.eventRule?' · '+coachEvents.names[t.s.eventRule]:'');
   const result=decisionReply(t.s,t.items,preferred,t.start,'ChatGPT 订阅 · '+label);
@@ -291,7 +315,6 @@ async function fetchCloud(t){
       result.advice.reason='保留门清和立直机会';if(result.guide)result.guide.lesson=line;
     }
   }
-  const receipt={requested,reported,ms:m.data.ms,tier:m.data.reportedTier||null,transport:m.data.timing?.transport||null};
   if(!t.retired && Date.now()<t.expiresAt)rememberMeld(t,preferred.pick,receipt);
   return {...result,cloudReceipt:receipt};
 }

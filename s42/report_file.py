@@ -31,6 +31,13 @@ def render_archive(doc, dest):
             sig = (d.get('display') or {}).get('last') or {}
             if sig.get('action'):
                 engine = sig.get('reportedModel') or {'s42':'本机 S42','v1':'V1','rules':'本机规则','cloud':'云端'}.get(sig.get('source'),'')
+                if sig.get('source')=='s42':
+                    reason={'protect_lead':'保首位','clear_discard':'牌效一致'}.get(sig.get('reason'))
+                    if reason: engine += ' · '+reason
+                    alternative=sig.get('cloudReview')
+                    if isinstance(alternative, dict) and isinstance(alternative.get('action'), str):
+                        name = alternative.get('reportedModel') or '云端'
+                        engine += '（' + str(name) + ' 提议 ' + alternative['action'] + '）'
                 seen.append((label, d.get('turn',''), sig['action'], engine, sig.get('elapsedMs','')))
     diffs = [(r['round'],r['turn'],r['actual'],r['best']) for r in result['disagreements']]
     place = '第 '+str(result['place'])+' 名' if result['place'] else '顺位未记录'

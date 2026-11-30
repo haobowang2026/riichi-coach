@@ -74,7 +74,7 @@
     mount();
     title.textContent=main; detail.textContent=[sub,syncNotice].filter(Boolean).join(' · ');
     cue.textContent=summary;cue.hidden=!summary;cue.dataset.guard=String(guard);
-    delete cue.dataset.transport;delete cue.dataset.tier;
+    delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;
   };
   function release(ticket){
     if(ticket)chrome.runtime.sendMessage({kind:'cloud-release',ticket}).catch(()=>{});
@@ -246,17 +246,24 @@
     function paintChoice(result,hint=''){
       const a=result?.advice,cloud=!!result?.cloudReceipt;
       const elapsed=Math.round(performance.now()-(m.receivedAt??m.start));
-      const indicator=cloud?[hint,result.engine,(elapsed/1000).toFixed(2)+' 秒'].filter(Boolean).join(' · '):hint;
-      const badge=[indicator,result?.guide?.valueHint].filter(Boolean).join(' · ');
+      const finalLabel=result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
+        result?.s42Reason==='clear_discard'?'本机 S42 · 牌效一致':'';
+      const indicator=finalLabel?[finalLabel,result.cloudReview?'已比较云端建议':'可立即打'].join(' · '):
+        cloud?[hint,result.engine,(elapsed/1000).toFixed(2)+' 秒'].filter(Boolean).join(' · '):hint;
+      const defending=result?.s42Reason==='protect_lead';
+      const badge=[indicator,!defending&&result?.guide?.valueHint].filter(Boolean).join(' · ');
       if(!a){
         if(result?.note){render(result.note,extras,badge);return;}
         if(special){showGuide(result?.guide);render(specialText,'请看牌桌上的可选操作',badge);}
         else render(result?.note||(call?offer:'本巡没有可靠建议'),extras,badge);
         return;
       }
-      showGuide(result.guide);
+      const guide=result.guide;
+      showGuide(defending&&guide&&a.distance>0?{...guide,
+        main:'先守住领先，打后'+a.distance+'向听',
+        high:'下一巡先找立直家的现物。能安全进张时，再比较听牌张数和打点。'}:guide);
       if(result.review)lastChoice={round:m.state.roundNumber,step:m.state.step,source:result.engine,origin:a.origin,review:result.review,seen:!document.hidden};
-      const source=cloud?'':result.engine+' · '+elapsed+' ms';
+      const source=cloud?'':result.cloudReview?result.engine+' · 复核后 '+(elapsed/1000).toFixed(2)+' 秒':result.engine+' · '+elapsed+' ms';
       if(a.eventAction){render(a.title,[a.note,source].filter(Boolean).join(' · '),badge);return;}
       if(a.kita){render('建议拔北',source,[badge,'补摸后再选弃牌'].filter(Boolean).join(' · '));return;}
       if(a.skipKita){render(m.selfKans?.length?'建议跳过拔北和杠':'建议跳过拔北',[specialText,source].filter(Boolean).join(' · '),badge);return;}
@@ -293,8 +300,10 @@
       paintChoice(result,hint);
       const a=result?.advice,receipt=result?.cloudReceipt,action=a&&actionText(a);
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
+      if(result?.s42Reason)cue.dataset.s42Reason=result.s42Reason;
       if(!cursor || !action)return;
-      unrecorded={cursor,display:{phase,action,reason,eventRule:selected,
+      unrecorded={cursor,display:{phase,action,reason:result?.s42Reason||reason,eventRule:selected,
+        ...(result?.cloudReview?{cloudReview:result.cloudReview}:{}),
         ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
         source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
@@ -332,7 +341,8 @@
               if(performance.now()>=cloudStop || remote?.cloudCode==='timeout'){expire();return;}
               if(document.hidden){onVisibleCloud=deliver;return;}
               clearTimeout(cloudTimer);activeCloudTicket=null;onVisibleCloud=null;
-              if(remote?.advice)displayChoice(remote,result?.advice && actionText(remote.advice)!==actionText(result.advice)?'已改选':'','cloud');
+              if(remote?.cloudReview)displayChoice(remote,'','reviewed');
+              else if(remote?.advice)displayChoice(remote,result?.advice && actionText(remote.advice)!==actionText(result.advice)?'已改选':'','cloud');
               else displayChoice(result,'本机 · '+(remote?.cloudNote||'云端未连接'),'fallback',remote?.cloudCode||null);
             };
             deliver();

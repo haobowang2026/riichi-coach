@@ -144,11 +144,18 @@
     if(msg?.kind==='coach-visible'){
       const c=msg.cursor,v=msg.display;
       if(!sender.tab || !c || typeof c.key!=='string' || c.key.length>1400 || !Number.isInteger(c.step) || c.step<0 || c.step>2048 ||
-         !v || !['cloud','s42','v1','rules'].includes(v.source) || !['pending','cloud','timeout','fallback','local','direct'].includes(v.phase) ||
+         !v || !['cloud','s42','v1','rules'].includes(v.source) || !['pending','cloud','timeout','fallback','local','direct','reviewed'].includes(v.phase) ||
          typeof v.action!=='string' || !/^[a-z0-9 :>-]{1,64}$/.test(v.action) || !Number.isFinite(v.at))return;
       const model=x=>typeof x==='string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(x)?x:null;
       const entry={source:v.source,phase:v.phase,action:v.action,at:v.at,elapsedMs:Math.max(0,Math.min(600000,Math.round(v.elapsedMs)||0)),
         requestedModel:model(v.requestedModel),reportedModel:model(v.reportedModel),reason:model(v.reason)};
+      if(v.phase==='reviewed'){
+        const review=v.cloudReview;
+        if(v.source!=='s42'||v.reason!=='protect_lead'||!review||typeof review.action!=='string'||
+           !/^(discard|riichi) (?:[0-9][mps]|[1-7]z)$/.test(review.action))return;
+        entry.cloudReview={action:review.action,requestedModel:model(review.requested),reportedModel:model(review.reported),
+          ms:Math.max(0,Math.min(600000,Math.round(review.ms)||0))};
+      }
       if(['standard','other'].includes(v.eventRule)||coachEvents.special(v.eventRule))entry.eventRule=v.eventRule;
       if(v.eventRule==='dragon'&&Number.isInteger(v.dragonSeat)&&v.dragonSeat>=0&&v.dragonSeat<4)entry.dragonSeat=v.dragonSeat;
       if(v.eventRule==='arcana'&&Number.isInteger(v.spellCode)&&coachEvents.cards(v.spellCode).every(n=>n>=1&&n<=5))entry.spellCode=v.spellCode;
