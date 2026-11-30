@@ -170,7 +170,8 @@ const eventTurns=(()=>{
     const rows=[];
     const ranks=(hand,groups,blocked=[])=>{
       const must=blood&&hand.some(t=>t[1]===g);
-      return order([...new Set(hand)].filter(t=>!blocked.includes(normal(t))&&(!must||t[1]===g)).map(t=>{
+      const forbidden=new Set(blocked.map(normal));
+      return order([...new Set(hand)].filter(t=>!forbidden.has(normal(t))&&(!must||t[1]===g)).map(t=>{
         const keep=without(hand,[t]),m=metrics(s,keep,groups,t,known,true);
         const risk=blood?0:danger(t,s,threats(s));
         const info=guideProgress(m.d)+'，'+m.outs+'枚未见进张。'+(m.high?
@@ -192,8 +193,15 @@ const eventTurns=(()=>{
           const hand=without(s.hand,used);if(!hand)continue;
           const groups=[...s.groups,{tiles:[...used,s.tile],closed:false}];
           if(op.type===5){const m=metrics(s,hand,groups,null,known);rows.push(row('daiminkan '+used.join(' '),'建议明杠 '+guideTile(s.tile),blood?'明杠向供牌家收2000点，补摸后再选弃牌。':'先补摸，再按百搭牌重新判断。',m.d,m.outs,0,-m.d*100+m.outs*.4));}
-          else{const r=ranks(hand,groups,blood?[]:kuikae(s.tile,used,op.type))[0];if(r)rows.push({...r,key:(op.type===2?'chi ':'pon ')+used.join(' ')+' then '+r.key.split(' ')[1],
-            title:'建议'+(op.type===2?'吃 ':'碰 ')+guideTile(s.tile),note:'用'+used.map(guideTile).join('、')+'，随后'+r.title.replace('建议','')+'。'+r.note});}
+          else{
+            const r=ranks(hand,groups,blood?[]:kuikae(s.tile,used,op.type))[0];
+            if(r){
+              const follow=r.key.split(' ')[1];
+              rows.push({...r,key:(op.type===2?'chi ':'pon ')+used.join(' ')+' then '+follow,
+                ...(s.eventRule==='wild'?{meld:{type:op.type,used,hand,groups,follow}}:{}),
+                title:'建议'+(op.type===2?'吃 ':'碰 ')+guideTile(s.tile),note:'用'+used.map(guideTile).join('、')+'，随后'+r.title.replace('建议','')+'。'+r.note});
+            }
+          }
         }
       }
     }else{

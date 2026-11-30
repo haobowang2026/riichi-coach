@@ -82,6 +82,16 @@
     if(!list)return;
     const at=list.indexOf(t);if(at>=0)list.splice(at,1);
   }
+  function operationSeat(name,f,o,wild){
+    const owner=first(o,1);
+    if(owner!==undefined)return owner;
+    // Only the caller can receive a discard-only menu immediately after chi/pon.
+    if(wild&&name==='ActionChiPengGang'&&[0,1].includes(first(f,2)??0)){
+      const opts=o.get(2)||[];
+      if(opts.length===1&&first(fields(opts[0]),1)===1)return first(f,1)??0;
+    }
+    return 0;
+  }
   function action(name, step, f, start, publish) {
     if(name==='ActionNewRound') {
       const dealt=strings(f,4),wild=dealt.includes('bd'),hand=dealt.filter(t=>t!=='bd'),players=numbers(f,6).length;
@@ -143,7 +153,7 @@
       return;
     }
     const op=operationField&&first(f,operationField);
-    let choices=[], blocked=[], calls=[], selfKans=[], reachTiles=[],exchangeOffer=false;
+    let choices=[], blocked=[], calls=[], selfKans=[], reachTiles=[],exchangeOffer=false,discardMenuKnown=true;
     const clock={start,budget:0};
     function ownSeat(s) {
       requireValue(s>=0 && s<round.players && (round.seat===null || round.seat===s));
@@ -151,7 +161,7 @@
     }
     if(op) {
       const o=fields(op);
-      ownSeat(first(o,1)||0);
+      ownSeat(operationSeat(name,f,o,round.wild));
       const baseMs=first(o,5)||0,bankMs=first(o,4)||0;
       clock.budget=baseMs+bankMs;
       if(baseMs>0)Object.assign(clock,{baseMs,bankMs});
@@ -164,9 +174,16 @@
         if(type===4 || type===6) selfKans.push({type, combinations:strings(choice,2)});
         if(type===1) {
           for(const value of strings(choice,2)) {
-            const parts=value.split('|');
-            requireValue(parts.every(t=>tilePattern.test(t)));
-            blocked.push(...parts);
+            for(const tile of value.split('|')){
+              // The fixed joker is already excluded from round.hand. The
+              // post-meld discard restriction may name it alongside kuikae.
+              if(round.wild&&tile==='bd')continue;
+              if(tilePattern.test(tile)){blocked.push(tile);continue;}
+              requireValue(round.wild);
+              // Preserve the confirmed public meld and the following steps
+              // even when this particular discard menu cannot be verified.
+              discardMenuKnown=false;
+            }
           }
         }
       }
@@ -400,6 +417,7 @@
       publish(round.riichi?'已立直':'等待自己的出牌回合',{state}); return;
     }
     requireValue(round.hand.length+Number(round.wild)===14-3*round.melds);
+    if(!discardMenuKnown){publish('本巡禁打牌待确认，请按牌桌选牌',{state});return;}
     publish('rank',{...clock,selfKans,reach:choices.includes(7),state:{...state,kind:'rank'}});
   }
   // Export an already completed four-player game opened in the official replay viewer.
@@ -519,8 +537,13 @@
   }
   function applyEntry(entry,start){
     let output=null;
-    const prior=round,f=fields(entry.data);
-    action(entry.name,entry.step,f,start,(status,detail={})=>{output={...entry,status,detail};});
+    const prior=round,priorSeat=matchSeat,f=fields(entry.data);
+    // A failed meld must leave the previous verified step available to a
+    // reconnect, including when a later consumed tile cannot be reconciled.
+    const stage=prior?.wild&&entry.name==='ActionChiPengGang';
+    if(stage)round=structuredClone(prior);
+    try{action(entry.name,entry.step,f,start,(status,detail={})=>{output={...entry,status,detail};});}
+    catch(error){if(stage){round=prior;matchSeat=priorSeat;}throw error;}
     if(output)try{output.journal=journalEntry(entry,f,round||prior,output);}catch{}
     return output;
   }
@@ -579,15 +602,16 @@
       requireValue(tail && tail.step+1===sync.next);
       let key;
       if(opening>=0){
-        key=roundKey(fields(entries[opening].data));
+        const firstRound=fields(entries[opening].data),wild=strings(firstRound,4).includes('bd');
+        key=roundKey(firstRound);
         if(key===endedKey || (prior?.round.key===key && tail.step<prior.last.step))return;
         // Operation menus in our own restore are addressed to the acting client.
         // Recover that seat before replaying any private return/exchange for it.
         for(const e of entries.slice(opening)){
           const opNum={ActionNewRound:7,ActionDealTile:4,ActionDiscardTile:4,ActionChangeTile:8,ActionSelectGap:4,ActionTake:4,ActionFillAwaitingTiles:3,ActionChiPengGang:6,ActionAnGangAddGang:4}[e.name];
           if(!opNum)continue;
-          const owned=first(fields(e.data),opNum);
-          if(owned){restoreSeat=first(fields(owned),1)??0;break;}
+          const data=fields(e.data),owned=first(data,opNum);
+          if(owned){restoreSeat=operationSeat(e.name,data,fields(owned),wild);break;}
         }
         startIndex=opening;round=null;
       }else{

@@ -185,7 +185,7 @@ function publicPosition(s){
     s.rivers,s.threats,s.passedRiichi,!!s.riichi,!!s.furiten,s.kitaCounts,s.tableMelds?.map((g,i)=>i===s.seat?null:meldKey(g))]);
 }
 function rememberMeld(t,pick,receipt){
-  if(t.s.kind!=='call' || t.s.eventRule&&!['eclipse','fever'].includes(t.s.eventRule))return;
+  if(t.s.kind!=='call' || t.s.eventRule&&!['eclipse','fever','wild'].includes(t.s.eventRule))return;
   meldPlans.delete(t.owner);
   if(!receipt.reported || ![2,3].includes(pick?.type))return;
   const offer=t.history.events.at(-1)?.move;
@@ -199,7 +199,7 @@ function continuedMeld(s,items,options,history,start,owner){
   const p=meldPlans.get(owner);if(!p)return null;
   if(p.round===s.roundNumber && p.step===s.step && Date.now()<p.expires)return null;
   const move=history?.events?.at(-1)?.move;
-  const discard=items.find(c=>c.type===1 && c.tile===p.discard);
+  const discard=s.eventRule==='wild'?items.find(c=>c.key==='discard '+p.discard):items.find(c=>c.type===1&&c.tile===p.discard);
   const eligible=s.kind==='rank' && p.step+1===s.step && p.expires>Date.now() && !s.allowReach && !s.selfKans?.length && !s.canKita &&
     !s.lastDraw && !s.calls?.length && move?.type===p.type && move.seat===s.seat && discard && publicPosition(s)===p.state &&
     tileSetKey(s.hand)===p.hand && tileSetKey(s.visible)===p.visible && JSON.stringify(meldKey(s.groups))===p.groups &&
@@ -368,7 +368,7 @@ async function fetchCloud(t){
       result.advice.reason='保留门清和立直机会';if(result.guide)result.guide.lesson=line;
     }
   }
-  if(!t.retired && Date.now()<t.expiresAt)rememberMeld(t,preferred.pick,receipt);
+  if(!t.retired && Date.now()<t.expiresAt)rememberMeld(t,preferred.pick||preferred.eventPick?.meld,receipt);
   return {...result,cloudReceipt:receipt,...(t.ahead?{prior:t.ahead}:{})};
 }
 async function planSettings(msg){

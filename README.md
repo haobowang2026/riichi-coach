@@ -2,12 +2,12 @@
 
 在 Windows 桌面窗口里打开雀魂。提示板会根据自己的手牌和公开桌况比较弃牌、鸣牌、立直和攻守选择，由玩家点击牌桌。
 
-**[下载 Windows x64 单文件版 1.9.5](https://github.com/haobowang2026/riichi-coach/releases/download/v1.9.5/RiichiCoach-1.9.5-win-x64.exe)** · [所有版本与 SHA‑256 校验文件](https://github.com/haobowang2026/riichi-coach/releases)
+**[下载 Windows x64 单文件版 1.9.6](https://github.com/haobowang2026/riichi-coach/releases/download/v1.9.6/RiichiCoach-1.9.6-win-x64.exe)** · [所有版本与 SHA‑256 校验文件](https://github.com/haobowang2026/riichi-coach/releases)
 
 ## 开始使用
 
-1. 在 Windows 10 或 11 的 64 位电脑上，双击下载的 `RiichiCoach-1.9.5-win-x64.exe`。首次启动会释放本机组件，打开独立的雀魂窗口。建议把这个文件保留在方便找到的位置。
-2. 在游戏窗口登录自己的雀魂账号。默认打开中文大厅，窗口上方的 **大厅** 菜单也可切换日本語和 English。提示板显示 **S42 教练 1.9.5就绪** 后即可开局。普通四人东、四人南和三人场使用 **通常规则**。
+1. 在 Windows 10 或 11 的 64 位电脑上，双击下载的 `RiichiCoach-1.9.6-win-x64.exe`。首次启动会释放本机组件，打开独立的雀魂窗口。建议把这个文件保留在方便找到的位置。
+2. 在游戏窗口登录自己的雀魂账号。默认打开中文大厅，窗口上方的 **大厅** 菜单也可切换日本語和 English。提示板显示 **S42 教练 1.9.6就绪** 后即可开局。普通四人东、四人南和三人场使用 **通常规则**。
 3. 想用云端时，点窗口上方的 **模型设置 → 使用 ChatGPT 登录**，在官方页面授权自己的账号，在模型下方选择实牌和预案的思考强度，再点 **保存并使用**。云端使用该账号允许的额度，首次启动默认使用本机模式。
 
 发行包自带 CPU 模型、Python、Node 和所需组件。桌面窗口使用微软 Edge WebView2，缺少它时会提示运行随包附带的微软在线安装程序。游戏和可选的云端推理需要网络。
@@ -51,7 +51,7 @@ Astra 的模型目录还会列出极致（ultra），当前订阅 Responses 接�
 
 ```powershell
 python tools/build.py
-$exe = (Resolve-Path 'dist/RiichiCoach-1.9.5-win-x64.exe').Path
+$exe = (Resolve-Path 'dist/RiichiCoach-1.9.6-win-x64.exe').Path
 $report = Join-Path $env:TEMP 'riichi-coach-selftest.json'
 $check = Start-Process -FilePath $exe -ArgumentList ('--self-test "' + $report + '"') -WindowStyle Hidden -Wait -PassThru
 if ($check.ExitCode) { throw (Get-Content -Raw -LiteralPath $report) }

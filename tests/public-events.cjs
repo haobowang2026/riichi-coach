@@ -14,11 +14,14 @@ const totals=[25000,25000,25000,25000],plain=x=>JSON.parse(JSON.stringify(x));
 function desk(){
   const ctx=vm.createContext({window:{WebSocket:class{}},TextDecoder,Uint8Array,performance,structuredClone});
   vm.runInContext(code,ctx,{filename:file});let step=0;
-  return (name,...parts)=>plain(ctx.readPublicEvent(name,step++,join(...parts)));
+  const send=(name,...parts)=>{const result=ctx.readPublicEvent(name,step,join(...parts));step++;return plain(result);};
+  return send;
 }
 function start(send,tiles=hand,markers=['9s'],extra=[]){
   return send('ActionNewRound',...many(4,tiles),...scores(6,totals),...many(14,markers),num(13,69),...extra);
 }
+module.exports={desk,join,num,str,many,scores,totals};
+if(require.main===module){
 {
   const s=desk(),empty=[0,1,2,3].map(i=>str(15,join(num(1,i),str(2,'1m'),num(3,0))));
   const r=start(s,hand,['9s'],empty);assert.equal(r.journal.record.shownGame,undefined);
@@ -99,3 +102,4 @@ function start(send,tiles=hand,markers=['9s'],extra=[]){
   assert.equal(r.detail.state.hand.length,14);assert.equal(r.journal.record.move.type,'return');
 }
 console.log('Verified public-event decoding, hidden-face exclusion, own exchanges/returns, star pool copy conservation, gap mapping, winners, moving markers, buffs and stakes.');
+}

@@ -366,6 +366,8 @@
       if(!action)return;
       committed=true;memo.final={result,hint,phase,reason,elapsed};cue.dataset.state='final';
       if(a&&!a.pass&&!a.skipKita&&!a.skipKan&&!a.eventAction)showTile(a.kita?'4z':a.selfKan?.tile||(call?m.tile:a.discard));
+      if(a.eventAction&&/^(?:discard|riichi) (?:[0-9][mps]|[1-7]z)$/.test(action))showTile(action.split(' ')[1]);
+      else if(a.eventAction&&call&&/^(?:chi|pon|daiminkan) /.test(action))showTile(m.tile);
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
       if(result?.s42Reason)cue.dataset.s42Reason=result.s42Reason;
       if(result?.prior)cue.dataset.ahead=receipt?.aheadStep!=null?'cloud-plan':'checked';
