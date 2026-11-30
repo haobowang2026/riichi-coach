@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.tar.gz binary
+*.onnx binary
+*.pyd binary
+*.png binary

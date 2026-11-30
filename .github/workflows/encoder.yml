@@ -1,0 +1,33 @@
+name: S42 observation encoder
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/encoder.yml'
+      - 'tools/build-encoder.ps1'
+      - 'third_party/Mortal-0cff2b5.tar.gz'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - shell: pwsh
+        run: |
+          ./tools/build-encoder.ps1 -Python (Get-Command python.exe).Source -Output "$PWD/build/engine/libriichi.pyd"
+          python -m pip install numpy==2.3.5
+          python -c "import sys;sys.path.insert(0,'build/engine');import libriichi;assert libriichi.consts.MAX_VERSION >= 4"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: s42-encoder-win-x64
+          path: build/engine/libriichi.pyd
+          if-no-files-found: error
+          retention-days: 7
