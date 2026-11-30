@@ -118,6 +118,7 @@ def build(cache,out,custom_encoder):
         for name in ['fixture.html','fixture.js']:copy_file(ROOT/'tests'/name,stage/'qa'/name)
         for name in ['README.md','THIRD_PARTY.md']:copy_file(ROOT/name,stage/name)
         copy_file(ROOT/'docs/activity-modes.md',stage/'docs/activity-modes.md')
+        copy_file(ROOT/'docs/panel-preview.png',stage/'docs/panel-preview.png')
         for f in (ROOT/'licenses').iterdir():
             if f.is_file():copy_file(f,stage/'licenses'/f.name)
         copy_file(ROOT/'third_party/Mortal-0cff2b5.tar.gz',stage/'licenses/Mortal-0cff2b5.tar.gz')

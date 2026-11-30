@@ -101,7 +101,7 @@ function pointRange(wins,method){
   const lo=Math.min(...points),hi=Math.max(...wins.map(w=>method==='ron'?w.ronMax??w.ron:w[method]).filter(Number.isFinite));
   return (lo===hi?String(lo):lo+'–'+hi)+'点';
 }
-const coachSuits={m:'万',p:'筒',s:'索'};
+const coachSuits={m:'万',p:'筒',s:'条'};
 function handRoutes(hand,groups,s,known,base) {
   const shape=shapeFor(hand,groups);
   const all=hand.concat(groups.flatMap(g=>g.tiles)).map(normal);
@@ -161,7 +161,7 @@ function sequenceRoute(hand,groups,s,known){
     if(other>1)return;
     const missing=required.filter((_,i)=>!occupied.has(keys[i])).flat().filter(t=>!inHand.has(t));
     if(missing.length>2 || missing.some(t=>(known[t]||0)>=4))return;
-    const target=starts.length && (name==='一气通贯'?coachSuits[starts[0][1]]+'子一至九':starts[0][0]+'、'+(starts[0][0]+1)+'、'+(starts[0][0]+2)+'的万筒索三组');
+    const target=starts.length && (name==='一气通贯'?coachSuits[starts[0][1]]+'子一至九':starts[0][0]+'、'+(starts[0][0]+1)+'、'+(starts[0][0]+2)+'的万、筒、条各一组');
     possible.push({name,missing,target,han:groups.some(g=>!g.closed)?1:2});
   }
   for(const suit of ['m','p','s'])check('一气通贯',[[1,suit],[4,suit],[7,suit]]);

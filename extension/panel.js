@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  let version=0, timer=0, box, title, detail, cue, viewPort;
+  let version=0, timer=0, box, title, detail, cue, viewPort,card,tileFace;
   let deadline=Infinity, syncNotice='',activeCloudTicket=null,cloudTimer=0,decisionKey=null;
   let parentObserver, paintGuide,onVisibleCloud=null,unrecorded=null,turnClock=null,clockLine,clockTimer=0;
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
@@ -20,6 +20,7 @@
     box=document.createElement('div');
     const root=box.attachShadow({mode:'open'});
     paintGuide=buildCoachPanel(box,root);
+    card=root.querySelector('section');tileFace=root.querySelector('.tile');
     title=root.querySelector('strong');
     detail=root.querySelector('small');
     cue=root.querySelector('.cue');
@@ -72,7 +73,10 @@
   document.addEventListener('local-riichi-rule-ended-v1',()=>{latestTable=null;latestState=null;manualRule=null;syncRuleUI();});
   const render=(main, sub='', summary='',guard=false)=>{
     mount();
-    title.textContent=main; detail.textContent=[sub,syncNotice].filter(Boolean).join(' · ');
+    title.textContent=main;detail.classList.remove('branches');detail.textContent=[sub,syncNotice].filter(Boolean).join(' · ');
+    tileFace.hidden=true;
+    card.dataset.view=main.startsWith('建议')?'decision':main==='等待自己的出牌回合'?'waiting':'neutral';
+    card.classList.toggle('needs-rule',!ruleInputs.hidden||coachJournal.needsRule()||main.includes('核对本场玩法'));
     cue.textContent=summary;cue.hidden=!summary;cue.dataset.guard=String(guard);
     delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;delete cue.dataset.ahead;
   };
@@ -104,7 +108,7 @@
     const start=Number.isFinite(m.start)?m.start:performance.now(),baseEnd=split?start+m.baseMs:null,tableEnd=m.budget>0?start+m.budget:Infinity;
     const extra=split?(m.bankMs>=10000?2000:m.bankMs>5000?1000:-1000):0;
     const target=split?Math.min(start+7000,baseEnd+extra):start+5000;
-    return {baseEnd,tableEnd,stop:Math.min(target,tableEnd-2350),short:tableEnd-2350<target || (split && extra<0 && target<start+7000)};
+    return {start,baseEnd,tableEnd,stop:Math.min(target,tableEnd-2350),short:tableEnd-2350<target || (split && extra<0 && target<start+7000)};
   }
   function refreshClock(){
     clearTimeout(clockTimer);
@@ -116,13 +120,23 @@
       left>0?'基础快用完，现在可出牌':bank>0?'正在用长考 · 约余 '+seconds(bank)+' 秒':'操作时间已到';
     if(left<=0 && activeCloudTicket && turnClock.stop>now)label+=' · 云端最多再等 '+seconds(turnClock.stop-now)+' 秒';
     if(clockLine.textContent!==label)clockLine.textContent=label;
+    const fraction=left>0?left/Math.max(1,turnClock.baseEnd-turnClock.start):bank/Math.max(1,turnClock.tableEnd-turnClock.baseEnd);
+    clockLine.style.setProperty('--clock-fraction',String(Math.max(0,Math.min(1,fraction))));
     clockLine.dataset.urgent=String(left<=1000);clockLine.hidden=false;
     if(bank>0 || left>0)clockTimer=setTimeout(refreshClock,200);
   }
   function tileName(t) {
     if(t[1]==='z') return ['东','南','西','北','白','发','中'][Number(t[0])-1];
     return (t[0]==='0'?'赤五':'一二三四五六七八九'[Number(t[0])-1])+
-      ({m:'万',p:'筒',s:'索'}[t[1]]);
+      ({m:'万',p:'筒',s:'条'}[t[1]]);
+  }
+  function showTile(t){
+    if(typeof t!=='string'||!/^(?:[0-9][mps]|[1-7]z)$/.test(t))return;
+    const digit=t[0]==='0'?5:Number(t[0]),suit=t[1];
+    tileFace.dataset.face=t;tileFace.dataset.suit=suit;tileFace.dataset.red=String(t[0]==='0');
+    tileFace.querySelector('.figure').textContent=suit==='z'?'東南西北白發中'[digit-1]:'一二三四五六七八九'[digit-1];
+    tileFace.querySelector('.suit').textContent=({m:'萬',p:'筒',s:'条'})[suit]||'';
+    tileFace.hidden=false;
   }
   function describeAhead(action){
     if(!action)return '';
@@ -137,11 +151,21 @@
   }
   function displayAhead(p){
     if(!p||p.id!==aheadId||tableStatus!=='等待自己的出牌回合'||p.round!==latestHandKey)return;
-    const lines=p.examples.map(b=>(b.cloud?'云端预案 · ':'')+(b.when==='draw'?'若摸':b.when==='left'?'若上家打':'若他家打')+tileName(b.tile)+'，'+
-      (b.complete?'按牌桌确认自摸':describeAhead(b.action)));
     const styles={balance:'攻守均衡',speed:'优先速度',value:'优先打点',defend:'优先防守'};
-    const source=p.model?p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（对照 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
-    render('等待自己的出牌回合',lines.join('。'),[p.count?'本机已推演 '+p.count+' 种情况':'正在推演下一巡',source].filter(Boolean).join(' · '));
+    const source=p.model?'云端预案 · '+p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（对照 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
+    render('等待自己的出牌回合','',[p.count?'本机已推演 '+p.count+' 种情况':'正在推演下一巡',source].filter(Boolean).join(' · '));
+    if(p.examples.length){
+      detail.classList.add('branches');
+      const rows=p.examples.map(b=>{
+        const row=document.createElement('span'),condition=document.createElement('span'),arrow=document.createElement('i'),answer=document.createElement('b');
+        row.className='branch';row.title=b.cloud?'云端预案':'本机推演';
+        condition.textContent=(b.when==='draw'?'若摸':b.when==='left'?'若上家打':'若他家打')+tileName(b.tile);
+        arrow.textContent='→';arrow.setAttribute('aria-hidden','true');
+        answer.textContent=b.complete?'按牌桌确认自摸':describeAhead(b.action);row.append(condition,arrow,answer);return row;
+      });
+      detail.replaceChildren(...rows);
+      if(syncNotice){const note=document.createElement('span');note.textContent=syncNotice;detail.append(note);}
+    }
     cue.dataset.ahead='waiting';
   }
   function compareLast(state){
@@ -249,6 +273,7 @@
     if(timing.baseEnd!==null){turnClock=timing;refreshClock();}
     if(win){
       render('建议'+m.win,[m.tile?tileName(m.tile):'',offer,kanText].filter(Boolean).join(' · '),'牌桌可和');
+      showTile(m.tile||m.state.lastDraw);
       if(cursor){unrecorded={cursor,display:{source:'rules',phase:'direct',action:m.win==='荣和'?'ron':'tsumo',eventRule:selected,elapsedMs:0}};recordVisible();}
       return;
     }
@@ -326,6 +351,7 @@
     function displayChoice(result,hint,phase,reason=null){
       paintChoice(result,hint);
       const a=result?.advice,receipt=result?.cloudReceipt,action=a&&actionText(a);
+      if(a&&!a.pass&&!a.skipKita&&!a.skipKan&&!a.eventAction)showTile(a.kita?'4z':a.selfKan?.tile||(call?m.tile:a.discard));
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
       if(result?.s42Reason)cue.dataset.s42Reason=result.s42Reason;
       if(result?.prior)cue.dataset.ahead=result.aheadAgreed?'agreed':'checked';

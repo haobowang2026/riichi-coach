@@ -37,6 +37,8 @@ internal static class SelfCheck {
         await core.ExecuteScriptAsync("window.coachTest.offer()");
         string tip=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","建议打",7000);
         string source=await WaitFor(core,Panel+"?.querySelector('small')?.textContent","本机 S42",6500);
+        await core.ExecuteScriptAsync("window.coachTest.checkLayout()");
+        await WaitFor(core,"document.body.dataset.layoutCheck","ok",4000);
         await core.ExecuteScriptAsync("window.coachTest.finish()");
         string archive=null;var timer=Stopwatch.StartNew();
         while(timer.ElapsedMilliseconds<12000 && archive==null){
@@ -55,6 +57,6 @@ internal static class SelfCheck {
         await core.ExecuteScriptAsync("chrome.runtime.sendMessage({kind:'plan-settings',action:'status'}).then(s=>document.body.dataset.coachTest=(!s?.error && s?.enabled===false && s?.sharing!==true && !s?.account)?'own-sign-in-required':'unexpected-state');void 0");
         await WaitFor(core,"document.body?.dataset.coachTest","own-sign-in-required",8500);
         return new {ok=true,version=Version,webview=env.BrowserVersionString,extension=App.ExtensionId,
-            localEngine=ready,action=tip,source=source,archiveWritten=true,reviewHtml=true,eventRooms=18,cloud="fresh user signed out"};
+            localEngine=ready,action=tip,source=source,panelLayout=true,archiveWritten=true,reviewHtml=true,eventRooms=18,cloud="fresh user signed out"};
     }
 }

@@ -14,6 +14,15 @@
         tableMelds:[[],[],[],[]],lastDraw:'7z',allowReach:false};
       emit('local-riichi-hand-v1',{status:'rank',state,start:performance.now(),budget:25000,baseMs:5000,bankMs:20000});
     },
+    checkLayout(){
+      const host=[...document.querySelectorAll('div')].find(n=>n.shadowRoot?.querySelector('.grip')),root=host.shadowRoot,q=s=>root.querySelector(s);
+      const x=host.getBoundingClientRect().x;
+      q('.grip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+      const moved=host.getBoundingClientRect().x<x;
+      q('#tab-table').click();const table=!q('#pane-table').hidden;q('#tab-strategy').click();
+      q('.tune').click();q('.home').click();q('.tune').click();
+      document.body.dataset.layoutCheck=moved&&table&&!q('.tile').hidden&&q('.grip').getBoundingClientRect().width>160?'ok':'failed';
+    },
     async activities(){
       const root=[...document.querySelectorAll('div')].find(n=>n.shadowRoot?.querySelector('.rule-select')).shadowRoot;
       const select=root.querySelector('.rule-select'),done=[];

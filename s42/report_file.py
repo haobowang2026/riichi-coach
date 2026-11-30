@@ -3,13 +3,35 @@ from pathlib import Path
 from html import escape
 import json
 import sys
-from review import review
+import re
+from record import tile as tile_code
+from review import review, tile as tile_name
 from review_inbox import report, event_rule
 from visible_state import read_model
 
 
 def cell(value):
     return '<td>' + escape(str(value)) + '</td>'
+
+
+def action_name(action):
+    if not isinstance(action,str) or not action.strip():
+        return str(action or '')
+    verb,*parts = action.split()
+    names = {'discard':'打','riichi':'立直打','chi':'吃','pon':'碰','ankan':'暗杠','kakan':'加杠','daiminkan':'明杠',
+             'pass':'跳过','kita':'拔北','ron':'荣和','tsumo':'自摸','exchange':'换出','give':'返还','take':'取','gap':'定缺',
+             'lock':'锁定','unveil':'揭牌'}
+    result = names.get(verb,verb)
+    previous_tile = False
+    for token in parts:
+        is_tile = re.fullmatch(r'(?:[0-9][mps]|[1-7]z)',token) is not None
+        if is_tile:
+            result += ('、' if previous_tile else '') + tile_name(tile_code(token))
+        else:
+            tags = {'then':'，随后打','held':'（手切旧牌）','hidden':'（暗打）','s':'条','p':'筒','m':'万'}
+            result += tags.get(token,'（'+token[3:]+'点）' if token.startswith('bet') and token[3:].isdigit() else ' '+token)
+        previous_tile = is_tile
+    return result
 
 
 def table(headings, rows):
@@ -37,14 +59,14 @@ def render_archive(doc, dest):
                     alternative=sig.get('cloudReview')
                     if isinstance(alternative, dict) and isinstance(alternative.get('action'), str):
                         name = alternative.get('reportedModel') or '云端'
-                        engine += '（' + str(name) + ' 提议 ' + alternative['action'] + '）'
+                        engine += '（' + str(name) + ' 提议' + action_name(alternative['action']) + '）'
                 prior = sig.get('prior')
                 if isinstance(prior,dict) and isinstance(prior.get('action'),str):
                     origin = str(prior.get('model') or '本机')
                     if prior.get('effort') == 'high': origin += ' 高思考'
                     plan_label = '方案' if prior.get('covered') else '方向下的本机预案' if prior.get('model') else '预案'
-                    engine += '（回合前' + origin + plan_label + ' ' + prior['action'] + '）'
-                seen.append((label, d.get('turn',''), sig['action'], engine, sig.get('elapsedMs','')))
+                    engine += '（回合前' + origin + plan_label + ' ' + action_name(prior['action']) + '）'
+                seen.append((label, d.get('turn',''), action_name(sig['action']), engine, sig.get('elapsedMs','')))
     diffs = [(r['round'],r['turn'],r['actual'],r['best']) for r in result['disagreements']]
     place = '第 '+str(result['place'])+' 名' if result['place'] else '顺位未记录'
     notes = ''.join('<li>第 '+str(r['round'])+' 小局 · '+escape(r['reason'])+'</li>' for r in result['omitted'])

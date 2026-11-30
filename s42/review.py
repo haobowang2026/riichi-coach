@@ -24,13 +24,13 @@ def read_replay(path):
 TILES=[str(n)+s for s in 'mps' for n in range(1,10)]+list('ESWNPFC')+['5mr','5pr','5sr']
 def tile(t):
     if t in list('ESWNPFC'):return '东南西北白发中'['ESWNPFC'.index(t)]
-    return ('赤' if t.endswith('r') else '')+'一二三四五六七八九'[int(t[0])-1]+{'m':'万','s':'索','p':'筒'}[t[1]]
+    return ('赤' if t.endswith('r') else '')+'一二三四五六七八九'[int(t[0])-1]+{'m':'万','s':'条','p':'筒'}[t[1]]
 def act(i,ctx,select=False):
     if i<37:return ('选杠牌 ' if select else '打 ')+tile(TILES[i])
     if i in (38,39,40) and ctx.get('tile'):
         t=ctx['tile'];lo=int(t[0])-(i-38)
         if t[1:2] in ('m','p','s') and 1<=lo<=7:
-            return '吃 '+''.join('一二三四五六七八九'[lo+k-1] for k in range(3))+{'m':'万','s':'索','p':'筒'}[t[1]]
+            return '吃 '+''.join('一二三四五六七八九'[lo+k-1] for k in range(3))+{'m':'万','s':'条','p':'筒'}[t[1]]
     return {37:'立直',38:'吃（来牌居低）',39:'吃（来牌居中）',40:'吃（来牌居高）',41:'碰',42:'杠',43:'和牌',44:'九种九牌',45:'跳过'}[i]
 def sig(obs,mask):
     return hashlib.blake2b(obs.tobytes()+mask.tobytes(),digest_size=16).digest()

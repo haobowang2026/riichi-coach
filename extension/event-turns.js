@@ -2,7 +2,7 @@
 const eventTurns=(()=>{
   const phase=s=>!!coachEvents.phases[s.kind];
   const custom=s=>phase(s)||(['blood','wild'].includes(s.eventRule)&&['rank','call','kan'].includes(s.kind));
-  const suits={m:'万',p:'筒',s:'索'};
+  const suits={m:'万',p:'筒',s:'条'};
   const without=(xs,tiles)=>{const h=xs.slice();for(const t of tiles){const i=h.indexOf(t);if(i<0)return null;h.splice(i,1);}return h;};
   function choicesOf(hand,n,sameSuit=false){
     const sorted=hand.slice().sort(),out=[];
