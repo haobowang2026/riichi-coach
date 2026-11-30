@@ -1,6 +1,6 @@
 // Only numeric game facts and enumerated moves cross the cloud boundary.
 const planPipe=coachNativePipe('org.riichicoach.desktop.plan',()=>{
-  planStatusAt=0;planGeneration++;meldPlans.clear();
+  planStatusAt=0;planGeneration++;meldPlans.clear();clearAhead();
   for(const t of planTickets.values()){t.retired=true;}planTickets.clear();
   for(const view of planViews)if(view.name==='riichi-coach-view')try{view.postMessage({kind:'coach-link-lost'});}catch{}
 });
@@ -9,12 +9,12 @@ let planGeneration=0,planStatusAt=0,profileLookup=null;
 function setPlanStatus(state,notify=false){
   if(!state)return;
   const old=planPipe.state;
-  const changed=!old || !!old.enabled!==!!state.enabled || !!old.sharing!==!!state.sharing || old.model!==state.model;
-  planPipe.state={enabled:!!state.enabled,sharing:!!state.sharing,status:state.status,model:state.model||'',error:state.error||null,
+  const changed=!old || !!old.enabled!==!!state.enabled || !!old.sharing!==!!state.sharing || old.model!==state.model || !!old.anticipate!==!!state.anticipate;
+  planPipe.state={enabled:!!state.enabled,sharing:!!state.sharing,anticipate:state.anticipate===true,status:state.status,model:state.model||'',error:state.error||null,
     transportReady:state.transportReady===true,networkVerified:state.networkVerified===true};
   planStatusAt=Date.now();
   if(changed||notify){
-    planGeneration++;meldPlans.clear();for(const ticket of planTickets.values())retireCloud(ticket);
+    planGeneration++;meldPlans.clear();clearAhead();for(const ticket of planTickets.values())retireCloud(ticket);
     for(const view of planViews)try{view.postMessage({kind:'coach-engine-changed'});}catch{}
   }
 }
@@ -40,7 +40,7 @@ chrome.runtime.onConnect?.addListener(view=>{
   if(view.name==='riichi-coach-view'){void lookupPlan().catch(()=>{});void s42Native.warm().catch(()=>{});}
   view.onDisconnect.addListener(()=>{
     planViews.delete(view);
-    if(view.sender)meldPlans.delete(ownerOf(view.sender));
+    if(view.sender){const owner=ownerOf(view.sender);meldPlans.delete(owner);stopAhead(owner);lastAheadSpend.delete(owner);}
     if(![...planViews].some(v=>v.name==='riichi-coach-view'))s42Pipe.close();
     if(!planViews.size){for(const ticket of planTickets.values())retireCloud(ticket);meldPlans.clear();planPipe.close();planStatusAt=0;}
   });
@@ -244,22 +244,27 @@ async function prepareCloud(s,items,history,start,sender){
   const owner=ownerOf(sender),options=modelOptions(s,items);
   const synced=history?.events?.length && history.events.at(-1).step===s.step?history:null;
   const carried=planPipe.state?.sharing && synced && continuedMeld(s,items,options,synced,start,owner);
-  if(carried)return carried;
+  if(carried){stopAhead(owner);return carried;}
+  const prior=aheadByView.has(owner)?takeAhead(s,synced,owner,cloudMenu(s,items,options),items):null;
   const budget=Math.min(90,Math.max(0,(s.modelWaitMs??0)-(performance.now()-start)));
   const available=s.players===4 && (!s.eventRule||coachEvents.ordinary(s.eventRule)) && synced && budget>=15 && options.length>1;
   const mode=available?s42ReviewMode(s,items):null;
-  const consult=available&&(s.cloudForeground===true||!!mode);
+  const consult=available&&(s.cloudForeground===true||!!mode||!!prior?.reported);
+  const compareAhead=!!(prior?.exact&&available&&s.kind==='rank'&&!s.selfKans?.length&&!s.calls?.length);
   // Reserve the original deadline before asking the specialist so a new turn
   // can retire this one even while S42 is running. Other turns start both now.
-  const ticket=cloudTicket(s,items,options,synced,start,owner,!!mode);
+  const deferred=!!mode||compareAhead;
+  const ticket=cloudTicket(s,items,options,synced,start,owner,deferred);
   const t=planTickets.get(ticket.cloudTicket);
+  if(t&&prior?.reported)t.ahead=prior;
   let preferred=null;
   if(consult){
     const answer=await s42Native.ask({kind:s.kind,round:synced,seat:s.seat,hand:s.hand,step:s.step,options},budget).catch(()=>null);
     preferred=verifiedPick(s,items,answer,options);
   }
   const local=decisionReply(s,items,preferred,start);
-  if(mode&&t&&!t.retired&&t.generation===planGeneration){
+  if(prior)local.prior=prior;
+  if(deferred&&t&&!t.retired&&t.generation===planGeneration){
     let policy;
     // Incomplete scoring evidence can still use the normal cloud comparison.
     try{policy=assessS42(s,items,t.menu,mode,preferred,local);}catch{}
@@ -267,7 +272,10 @@ async function prepareCloud(s,items,history,start,sender){
     if(policy)t.specialist={local,policy};
     if(preferred?.pick?.type===1){
       const action=(preferred.reach?'riichi ':'discard ')+preferred.pick.tile;
-      if(t.menu.has(action))t.s42Action=action;
+      if(!s.eventRule&&t.menu.has(action))t.s42Action=action;
+      if(compareAhead&&action===prior.action&&local.engine==='本机 S42'&&aheadAction(local.advice)===action&&!policy?.blocked.has(action)){
+        retireCloud(t);return {...local,aheadAgreed:true};
+      }
     }
     if(s.cloudForeground===true)setTimeout(()=>startCloud(t),0);
   }
@@ -289,6 +297,7 @@ async function fetchCloud(t){
   const board=cloudBoard(t.s,t.items,t.menu,t.history),left=t.expiresAt-Date.now();
   if(left<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
   if(t.s42Action)board.s42Action=t.s42Action;
+  if(t.ahead&&t.menu.has(t.ahead.action)){board.aheadAction=t.ahead.action;board.aheadStyle=t.ahead.style;}
   t.sent=true;
   const m=await planPipe.rpc({kind:'plan-choice',ticket:t.id,board,expiresAt:t.expiresAt},left);
   if(t.retired || t.generation!==planGeneration || !planPipe.state?.enabled)return {cloudNote:'本巡已结束'};
@@ -300,7 +309,8 @@ async function fetchCloud(t){
   if(!preferred)return {cloudNote:'云端动作未通过牌桌校验',cloudCode:'invalid_choice'};
   const requested=m.data.requestedModel||m.data.model;
   const reported=m.data.reportedModel||null;
-  const receipt={requested,reported,ms:m.data.ms,tier:m.data.reportedTier||null,transport:m.data.timing?.transport||null};
+  const receipt={requested,reported,ms:m.data.ms,tier:m.data.reportedTier||null,transport:m.data.timing?.transport||null,
+    effort:m.data.reportedEffort||null,requestedEffort:m.data.requestedEffort||null};
   if(t.specialist?.policy.blocked.has(m.data.action)){
     return confirmedS42(t.specialist.local,t.specialist.policy,{...receipt,action:m.data.action});
   }
@@ -316,7 +326,7 @@ async function fetchCloud(t){
     }
   }
   if(!t.retired && Date.now()<t.expiresAt)rememberMeld(t,preferred.pick,receipt);
-  return {...result,cloudReceipt:receipt};
+  return {...result,cloudReceipt:receipt,...(t.ahead?{prior:t.ahead}:{})};
 }
 async function planSettings(msg){
   if(msg.action==='status'||msg.action==='verify')return await lookupPlan(true,msg.action==='verify')||{error:{message:'本机订阅连接未就绪'}};
@@ -324,6 +334,7 @@ async function planSettings(msg){
   let command,budget=12000;
   if(msg.action==='login'){command={kind:'plan-login'};budget=610000;}
   else if(msg.action==='cancel')command={kind:'plan-cancel'};
+  else if(msg.action==='anticipate'&&typeof msg.enabled==='boolean')command={kind:'plan-configure',action:'anticipate',enabled:msg.enabled};
   else if(['local','welcome','enable','disconnect'].includes(msg.action))command={kind:'plan-configure',action:msg.action,model:msg.model};
   else return {error:{message:'未知设置'}};
   const m=await planPipe.rpc(command,budget);

@@ -108,6 +108,11 @@ function cleanBoard(x){
     if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
   }
   const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  if(x.aheadAction!=null)board.aheadAction=action(x.aheadAction);
+  if(x.aheadStyle!=null){
+    if(!board.aheadAction||!aheadStyles.includes(x.aheadStyle))invalid();
+    board.aheadStyle=x.aheadStyle;
+  }
   if(x.s42Action!=null){
     if(players!==4||event||typeof x.s42Action!=='string'||!/^(discard|riichi) (?:[0-9][mps]|[1-7]z)$/.test(x.s42Action)||
        !board.hand.includes(x.s42Action.split(' ')[1]))invalid();
@@ -138,6 +143,49 @@ function cleanBoard(x){
     }
   }
   return board;
+}
+// Each row is a separate, hypothetical next draw or discard. Validate it
+// through the ordinary board boundary and check that all rows share one hand.
+const aheadStyles=['balance','speed','value','defend'];
+function cleanAhead(rows){
+  if(!Array.isArray(rows)||rows.length<1||rows.length>4)invalid();
+  let anchor=null;
+  const keys=new Set();
+  return rows.map(row=>{
+    if(!['draw','left','pon'].includes(row?.when))invalid();
+    const face=oneTile(row.tile),b=cleanBoard(row.board),held=b.hand.slice();
+    if(row.when==='draw'){
+      if(b.drawn!==face||b.offered!==null||!held.includes(face))invalid();
+      held.splice(held.indexOf(face),1);
+    }else if(b.offered!==face||b.fromSeat===null||b.fromSeat===b.seat||!b.choices.includes('pass'))invalid();
+    if(held.length!==13-3*b.melds[b.seat].length)invalid();
+    const key=JSON.stringify([held.sort(),b.players,b.seat,b.seatWind,b.roundWind,b.handNo,b.honba,b.sticks,b.scores,b.melds,b.riichi,b.doraIndicators,b.eventRule]);
+    if(anchor!==null&&anchor!==key||keys.has(row.when+face))invalid();
+    if(!Array.isArray(row.plans)||row.plans.length!==aheadStyles.length||row.plans.some(a=>!b.choices.includes(a)))invalid();
+    anchor=key;keys.add(row.when+face);
+    return {when:row.when,tile:face,board:b,plans:[...row.plans]};
+  });
+}
+function aheadInput(rows){
+  const first=rows[0],b=first.board,base=b.hand.slice(),rivers=b.rivers.map(r=>r.slice());
+  if(first.when==='draw')base.splice(base.indexOf(first.tile),1);else rivers[b.fromSeat].pop();
+  const current={...modelInput(b),hand:packTiles(base.sort()),rivers:rivers.map(packTiles)};
+  const state={};
+  for(const k of ['round','seat','wind','scores','hand','rivers','doraIndicators','melds','riichi','additionalGenbutsu','honba_sticks','eventRule','eventContext','players','extractedNorthBySeat','furiten']){
+    if(current[k]!==undefined)state[k]=current[k];
+  }
+  state.remainingBeforeDraw=b.remaining+1;
+  const cases=rows.map(r=>{
+    const board=r.board,actions=[...new Set(r.plans)];
+    const alternatives=actions.map(a=>{
+      const wait=board.waits.find(w=>w[0]===a),call=board.calls.find(c=>c[0]===a);
+      const line=board.efficiency.find(c=>/^(discard|riichi) /.test(a)&&c[0]===a.split(' ')[1]);
+      return [a,line?.[1]??call?.[1]??null,line?.[2]??call?.[2]??null,...(wait?[{ronCopies:wait[1],meanRon:wait[4]}]:[]),
+        ...(line&&board.riichi.length?[{genbutsuAgainst:line[5]}]:[]),...(call&&call[6]!=null?[{liveYakuTenpai:call[6]}]:[])];
+    });
+    return {if:r.when+' '+r.tile,alternatives,byStrategy:r.plans.map(m=>actions.indexOf(m)+1),...(board.value?{valueRoute:board.value.id}:{})};
+  });
+  return {state,cases};
 }
 const errors={
   no_plan:'尚未授权这份 ChatGPT 套餐',local:'当前使用本机教练',busy:'正在处理上一巡',timeout:'云端超时',cancelled:'本巡已结束',
@@ -216,6 +264,8 @@ function modelInput(board){
     packet.s42Move=moves.get(board.s42Action);
     packet.marginOverBestOpponent=mine-Math.max(...board.scores.filter((_,i)=>i!==board.seat));
   }
+  if(board.aheadAction)packet.earlierConditionalMove=moves.get(board.aheadAction);
+  if(board.aheadStyle)packet.earlierStrategy=board.aheadStyle;
   if(board.eventRule)packet.eventRule=board.eventRule;
   if(board.eventRule&&Object.keys(board.eventContext||{}).length)packet.eventContext=board.eventContext;
   if(board.eventRule==='arcana')packet.spells=eventRules.cards(board.eventContext.spellCode).map((id,i)=>eventRules.spellHints[i][id-1]);
@@ -268,6 +318,7 @@ function modelInput(board){
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
   if(packet.s42Move)parts.push('s42Move is the verified four-player specialist choice. Weigh any switch against its safety, live waits and payout. With a large first-place lead, protect genbutsu against declared riichi unless the gain justifies exposure.');
+  if(packet.earlierConditionalMove)parts.push('earlierConditionalMove was considered before this actual turn. Reassess all legal actions against the CURRENT public discards, waits, risk and scores.');
   if(eventRules.instructions[packet.eventRule])parts.push(eventRules.instructions[packet.eventRule]);
   if(packet.eventMoves)parts.push('Event moves are locally verified options [ID, shape distance, unseen advancing copies when measured, conditional win points when measured]. Zero for an unmeasured figure is not evidence of zero chances. Choose only a listed ID.');
   if(packet.eventRule==='eclipse')parts.push('Dora Eclipse: 3 initial indicators, cap 5. Each ordinary successor dora +2, each tile identical to an indicator -1, red +1. Stack across indicators. doraLost is signed net value. Ura unknown (may help or hurt). Ordinary wins need yaku, at least 1 effective han; natural yakuman unaffected. Ron estimates already include visible modifiers.');
@@ -349,7 +400,7 @@ class PlanService{
   async status(detail=false,verifyNetwork=false){
     const pref=this.prefs(),s=await this.client.getSession();
     const own=pref.profile===s.profileId;
-    const out={enabled:pref.enabled===true,sharing:s.sharing===true&&own,status:s.status,model:own?pref.model||'':'',welcome:!!pref.welcome,
+    const out={enabled:pref.enabled===true,sharing:s.sharing===true&&own,status:s.status,model:own?pref.model||'':'',anticipate:own&&pref.anticipate===true,welcome:!!pref.welcome,
       ...(this.block&&this.block.until>Date.now()?{error:this.block.error}:{}),...(s.error?{error:problem(s.error)}:{})};
     if(out.enabled && out.sharing && this.client.responsesReady && !this.client.responsesReady() && Date.now()>=this.nextTransportCheck){
       this.nextTransportCheck=Date.now()+10000;this.warmTransport();
@@ -377,22 +428,29 @@ class PlanService{
     const s=await this.client.signIn({reconsent:before.status==='connected' && !before.sharing});
     this.invalidate();
     if(s.sharing){
-      this.save({enabled:true,model:this.prefs().profile===s.profileId?this.prefs().model:'',profile:s.profileId});
+      const pref=this.prefs(),same=pref.profile===s.profileId;
+      this.save({enabled:true,model:same?pref.model:'',anticipate:same&&pref.anticipate===true,profile:s.profileId});
     }
     return this.status(true);
   }
   async configure(cmd){
+    if(cmd.action==='anticipate'){
+      const s=await this.client.getSession(),pref=this.prefs();
+      if(!s.sharing||s.profileId!==pref.profile)throw failure('no_plan');
+      if(typeof cmd.enabled!=='boolean')throw failure('invalid_request');
+      this.invalidate();this.save({anticipate:cmd.enabled});return this.status(true);
+    }
     if(cmd.action==='local'){this.invalidate();this.save({enabled:false});return this.status(true);}
     if(cmd.action==='welcome'){this.save({welcome:true});return this.status(true);}
     if(cmd.action==='disconnect'){
-      this.invalidate();this.save({enabled:false,model:''});await this.client.disconnect();return this.status();
+      this.invalidate();this.save({enabled:false,model:'',anticipate:false});await this.client.disconnect();return this.status();
     }
     if(cmd.action!=='enable')throw failure('invalid_request');
     const s=await this.client.getSession();if(!s.sharing)throw failure('no_plan');
     this.catalog=null;const models=await this.models(s);
     if(!models.some(m=>m.slug===cmd.model))throw failure('model_unavailable');
     this.invalidate();this.catalog={id:s.profileId,rows:models,at:Date.now()};
-    this.save({enabled:true,model:cmd.model,profile:s.profileId});return this.status(true);
+    this.save({enabled:true,model:cmd.model,profile:s.profileId,anticipate:this.prefs().profile===s.profileId&&this.prefs().anticipate===true});return this.status(true);
   }
   consume(job,signal){
     job.consumers++;
@@ -412,23 +470,24 @@ class PlanService{
       if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
     });
   }
-  async choose(raw,expiresAt,trialModel=null,signal,trialTier=null){
+  async choose(raw,expiresAt,trialModel=null,signal,trialTier=null,ahead=false){
     if(signal?.aborted)throw failure('cancelled');
     if(!Number.isFinite(expiresAt))throw failure('timeout');
-    const stopAt=Math.min(expiresAt,Date.now()+7000),left=()=>stopAt-Date.now();
-    const board=cleanBoard(raw);const pref=this.prefs();
-    if(!pref.enabled)throw failure('local');
+    const stopAt=Math.min(expiresAt,Date.now()+(ahead?14000:7000)),left=()=>stopAt-Date.now();
+    const pref=this.prefs();
+    if(!pref.enabled||ahead&&!pref.anticipate)throw failure('local');
+    const board=ahead?cleanAhead(raw):cleanBoard(raw);
     if(this.block && Date.now()<this.block.until)throw failure(this.block.error.code);
     const session=await this.client.getSession();if(!session.sharing||session.profileId!==pref.profile)throw failure('no_plan');
     if(signal?.aborted)throw failure('cancelled');
     if(!Number.isFinite(left()) || left()<150)throw failure('timeout');
     const wanted=trialModel||pref.model;
     const tier=trialTier||'standard';
-    const hash=crypto.createHash('sha256').update(JSON.stringify([session.profileId,wanted,tier,board])).digest('hex');
+    const hash=crypto.createHash('sha256').update(JSON.stringify([session.profileId,wanted,tier,ahead,board])).digest('hex');
     for(const [k,entry] of this.cache)if(Date.now()>entry.until)this.cache.delete(k);
     if(this.cache.has(hash)){const entry=this.cache.get(hash);if(entry.error)throw failure(entry.error.code);return entry.value;}
     if(this.jobs.has(hash))return this.consume(this.jobs.get(hash),signal);
-    if(this.jobs.size>=2)throw failure('busy');
+    if(this.jobs.size>=2||ahead&&this.jobs.size)throw failure('busy');
     const controller=new AbortController(),epoch=this.epoch,start=performance.now();
     const timer=setTimeout(()=>controller.abort('expired'),Math.max(1,left()));
     const job={hash,controller,consumers:0,settled:false,promise:null};
@@ -443,35 +502,41 @@ class PlanService{
         if(controller.signal.aborted||epoch!==this.epoch||left()<150)throw failure('timeout');
         stage='inference';
         if(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug) && !this.defaultEffort.has(model.slug))attemptedFastModel=model.slug;
-        const packet=modelInput(board);
-        const result=await this.client.streamResponse({model:model.slug,instructions:instructionsFor(packet),input:JSON.stringify(packet),signal:controller.signal,
+        const packet=ahead?aheadInput(board):modelInput(board);
+        const effort=ahead?(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug)?'high':null):(attemptedFastModel?'low':null);
+        const instruction=ahead?'Riichi. Choose ONE plan for our waiting hand to optimize first-place chances. 1 balanced local line, 2 prioritize speed with a yaku, 3 pursue hand value, 4 defend against current threats. Weigh points needed to catch first or protect a lead, live waits and risk. Conditional examples show possible draws or public offers. Each alternative lists move, shanten and unseen improvements. byStrategy gives its 1-based alternative index for each plan. Respond only with the strategy number.':instructionsFor(packet);
+        const result=await this.client.streamResponse({model:model.slug,instructions:instruction,input:JSON.stringify(packet),signal:controller.signal,
           ...(['fast','priority'].includes(tier)?{serviceTier:tier}:{}),
-          ...(attemptedFastModel?{reasoningEffort:'low'}:{})});
+          ...(effort?{reasoningEffort:effort}:{})});
         if(controller.signal.aborted || epoch!==this.epoch || left()<=0)throw failure('timeout');
         stage='validation';
         const raw=result.text.trim();
-        const action=/^[1-9]\d{0,2}$/.test(raw)?packet.choices[raw]:raw;
-        if(!Object.values(packet.choices).includes(action))throw failure('invalid_choice');
+        if(ahead&&!/^[1-4]$/.test(raw))throw failure('invalid_choice');
+        const style=ahead?aheadStyles[Number(raw)-1]:null,actions=ahead?board.map(r=>r.plans[Number(raw)-1]):null;
+        const action=ahead?null:/^[1-9]\d{0,2}$/.test(raw)?packet.choices[raw]:raw;
+        if(!ahead&&!Object.values(packet.choices).includes(action))throw failure('invalid_choice');
         const reported=typeof result.reportedModel==='string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(result.reportedModel)?result.reportedModel:null;
         const reportedTier=['default','standard','fast','priority','ultrafast','flex'].includes(result.reportedTier)?result.reportedTier:null;
-        const value={action,model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,
+        const reportedEffort=['none','minimal','low','medium','high','xhigh','max','ultra'].includes(result.reportedEffort)?result.reportedEffort:null;
+        const value={...(ahead?{actions,style}:{action}),model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,requestedEffort:effort,reportedEffort,
           ms:Math.round(performance.now()-start),...(result.timing?{timing:result.timing}:{})};
-        this.lastReply={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,ms:value.ms,at:Date.now()};
-        this.onlineCheck={id:session.profileId,at:this.lastReply.at};
+        if(!ahead)this.lastReply={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,requestedEffort:effort,reportedEffort,ms:value.ms,at:Date.now()};
+        this.onlineCheck={id:session.profileId,at:Date.now()};
         this.cache.set(hash,{value,until:Date.now()+120000});return value;
       }catch(e){
         if(controller.signal.aborted)e=failure(controller.signal.reason==='expired' && epoch===this.epoch?'timeout':'cancelled');
         if(controller.signal.aborted && epoch===this.epoch && this.prefs().enabled)this.warmTransport();
-        if(attemptedFastModel && /^reasoning(?:\.effort)?$/.test(e.param||'') && [400,422].includes(e.status)){
+        if(!ahead&&attemptedFastModel && /^reasoning(?:\.effort)?$/.test(e.param||'') && [400,422].includes(e.status)){
           this.defaultEffort.add(attemptedFastModel);e=failure('effort_unavailable');
         }
         e.stage=stage;
         const error=problem(e);
         if(epoch===this.epoch && error.code!=='cancelled'){
-          this.lastReply={profile:session.profileId,requestedModel,reportedModel:null,ms:Math.round(performance.now()-start),at:Date.now(),error};
+          if(!ahead)this.lastReply={profile:session.profileId,requestedModel,reportedModel:null,ms:Math.round(performance.now()-start),at:Date.now(),error};
           this.cache.set(hash,{error,until:Date.now()+30000});
           const hard=['subscription_sharing_usage_limit_exceeded','subscription_sharing_user_not_eligible','subscription_sharing_unsupported_capability','subscription_sharing_route_not_supported','reauth_required','model_unavailable'].includes(error.code);
-          if(hard || ['network_error','subscription_sharing_usage_unavailable','stream_interrupted'].includes(error.code))
+          const sharedBlock=['subscription_sharing_usage_limit_exceeded','subscription_sharing_user_not_eligible','reauth_required'].includes(error.code);
+          if((!ahead||sharedBlock)&&(hard || ['network_error','subscription_sharing_usage_unavailable','stream_interrupted'].includes(error.code)))
             this.block={error,until:hard?Infinity:Date.now()+12000};
         }
         throw e;

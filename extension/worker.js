@@ -212,7 +212,7 @@ function northBonus(s,seat){
   const n=s.kitaCounts?.[seat]||0;
   return s.players===3 && n?n*(1+tileCost('4z',s)):0;
 }
-importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','s42-policy.js','plan.js','archive-store.js');
+importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','s42-policy.js','ahead.js','plan.js','archive-store.js');
 function eventCandidates(s){
   const items=ruleCandidates(s);
   if(items.length<2)return items;
@@ -279,6 +279,7 @@ function decisionReply(s,items,preferred,start,source){
   return {advice,guide,review:decision?.review,engine,calc:performance.now()-start};
 }
 chrome.runtime.onMessage.addListener((s,sender,reply)=>{
+  if(s?.kind==='ahead-stop'){if(sender.tab)stopAhead(ownerOf(sender));reply({ok:true});return;}
   if(s?.kind==='open-plan-settings'){
     chrome.runtime.openOptionsPage().then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
   }
@@ -347,7 +348,8 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
           high:'按已公开牌估算 '+win.points+' 点，里宝、本场、供托另计。',eventLine:coachEvents.situation(s),opponents:opponentGuide(s)}});return;}
       }
       if(['blood','wild'].includes(s.eventRule)){reply({guide:{situation:'持点 '+s.scores[s.seat],lesson:coachEvents.situation(s),main:'等待牌桌操作',high:'',opponents:opponentGuide(s)}});return;}
-      reply({guide:tableGuide(s,null)});return;
+      const preview=s.ponder===true?startAhead(s,history,sender):null;
+      reply({guide:tableGuide(s,null),...(preview?{preview}:{})});return;
     }
     const regular=s.kind==='rank'||s.kind==='call';
     const distinctive=s.eventRule&&!coachEvents.ordinary(s.eventRule);
@@ -356,14 +358,15 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
     if(planPipe.state?.enabled){
       prepareCloud(s,items,history,start,sender).then(reply,()=>reply(decisionReply(s,items,null,start)));return true;
     }
+    const localPrior=aheadByView.size&&history?takeAhead(s,history,ownerOf(sender),cloudMenu(s,items,modelOptions(s,items)),items):null;
     if(s.players===4 && !distinctive && history){
       const options=modelOptions(s,items);
       const budget=Math.min(200,Math.max(0,(s.modelWaitMs??200)-(performance.now()-start)));
       s42Native.ask({kind:s.kind,round:history,seat:s.seat,hand:s.hand,step:s.step,options},budget).then(answer=>{
-        try{reply(decisionReply(s,items,verifiedPick(s,items,answer,options),start));}
+        try{reply({...decisionReply(s,items,verifiedPick(s,items,answer,options),start),...(localPrior?{prior:localPrior}:{})});}
         catch{reply(decisionReply(s,items,null,start));}
       });return true;
     }
-    reply(decisionReply(s,items,null,start));
+    reply({...decisionReply(s,items,null,start),...(localPrior?{prior:localPrior}:{})});
   } catch {reply({error:true});}
 });

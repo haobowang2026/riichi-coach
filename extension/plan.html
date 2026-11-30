@@ -10,6 +10,8 @@ button,select{font:inherit;border:1px solid var(--line);border-radius:6px;paddin
 <div class="row"><button id="signin"><span>使用 ChatGPT 登录</span></button><button id="cancel" hidden>取消登录</button></div>
 <div id="selectArea" hidden><p id="account" class="muted"></p><p id="lastReply" class="muted" hidden></p><label for="model">云端模型</label><select id="model"></select>
 <div class="row"><button class="primary" id="enable">使用所选云端模型</button><button id="disconnect">断开账号</button></div></div>
+<label id="aheadArea" hidden><input type="checkbox" id="ahead"> 对手回合让云端提前推演</label>
+<p id="aheadHelp" class="muted" hidden>每次自己出牌后，云端最多用一次套餐请求，对照几种摸打或鸣牌情形，选择攻守方向。Astra 和 Sol 在这一步请求高思考。本机把方向用到各分支，轮到你时再核对实牌。</p>
 <p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理 ChatGPT 用量与应用限制</a></p></section>
 <section><h2>本机快选</h2><p>四人场使用 S42，三人场使用三麻规则。看到本机建议就可以打。基础时间快用完时面板会提醒你。长考充足时，云端可多等最多 2 秒。</p><div class="row"><button id="local">切换到本机</button><button id="refresh">检查连接</button></div></section>
 <p id="feedback" class="alert" role="status" aria-live="polite"></p>

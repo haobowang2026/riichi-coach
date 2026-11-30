@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { apiError, ChatGPTError, isObject } from './errors.js';
 import type { ResponseInputMessage, StreamResponseOptions } from './types.js';
 
-type Reply = { text: string; reportedModel?: string; reportedTier?: string;
+type Reply = { text: string; reportedModel?: string; reportedTier?: string; reportedEffort?: string;
   timing: { transport: 'socket'; firstEventMs: number; firstTextMs: number; completedMs: number } };
 const identity=(key:string)=>createHash('sha256').update(key).digest('hex');
 const endpoint='wss://api.openai.com/v1/responses';
@@ -98,6 +98,7 @@ export class PlanSocket {
           }
           if(!cleanup())return;
           resolve({text,reportedModel:typeof m.response.model==='string'?m.response.model:undefined,
+            reportedEffort:isObject(m.response.reasoning)&&typeof m.response.reasoning.effort==='string'?m.response.reasoning.effort:undefined,
             reportedTier:typeof m.response.service_tier==='string'?m.response.service_tier:undefined,
             timing:{transport:'socket',firstEventMs,firstTextMs,completedMs:Math.round(performance.now()-start)}});
         }else if(m.type==='error' || m.type==='response.failed'){

@@ -76,7 +76,7 @@ export interface ResponseInputMessage {
 }
 
 export interface StreamResponseOptions {
-  reasoningEffort?: "low";
+  reasoningEffort?: "low"|"high";
   serviceTier?: "fast"|"priority";
   model: string;
   input: string | ResponseInputMessage[];
@@ -108,7 +108,7 @@ export interface ChatGPTClient {
   subscribe(listener: (session: SessionState) => void): () => void;
   /** Sign out of the selected profile. Its registration and identity remain saved. */
   disconnect(): Promise<void>;
-  streamResponse(options: StreamResponseOptions): Promise<{ text: string; reportedModel?: string; reportedTier?: string; timing: { transport: "http"|"socket"; headersMs?: number; firstEventMs?: number; firstTextMs: number; completedMs: number } }>;
+  streamResponse(options: StreamResponseOptions): Promise<{ text: string; reportedModel?: string; reportedTier?: string; reportedEffort?: string; timing: { transport: "http"|"socket"; headersMs?: number; firstEventMs?: number; firstTextMs: number; completedMs: number } }>;
 }
 
 export interface StoredCredentials {

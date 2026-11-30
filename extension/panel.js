@@ -4,7 +4,7 @@
   let deadline=Infinity, syncNotice='',activeCloudTicket=null,cloudTimer=0,decisionKey=null;
   let parentObserver, paintGuide,onVisibleCloud=null,unrecorded=null,turnClock=null,clockLine,clockTimer=0;
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
-  let lastChoice=null, lastRound=null, reviewText='';
+  let lastChoice=null, lastRound=null, reviewText='',aheadId=null;
   let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect,ruleInputs,manualRule=null;
   const recent=[];
   function attach() {
@@ -74,13 +74,13 @@
     mount();
     title.textContent=main; detail.textContent=[sub,syncNotice].filter(Boolean).join(' · ');
     cue.textContent=summary;cue.hidden=!summary;cue.dataset.guard=String(guard);
-    delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;
+    delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;delete cue.dataset.ahead;
   };
   function release(ticket){
     if(ticket)chrome.runtime.sendMessage({kind:'cloud-release',ticket}).catch(()=>{});
   }
   function reset(main,note='') {
-    decisionKey=null;
+    decisionKey=null;aheadId=null;
     clearTimeout(clockTimer);turnClock=null;
     if(clockLine){clockLine.hidden=true;clockLine.textContent='';}
     clearTimeout(cloudTimer);release(activeCloudTicket);activeCloudTicket=null;
@@ -123,6 +123,26 @@
     if(t[1]==='z') return ['东','南','西','北','白','发','中'][Number(t[0])-1];
     return (t[0]==='0'?'赤五':'一二三四五六七八九'[Number(t[0])-1])+
       ({m:'万',p:'筒',s:'索'}[t[1]]);
+  }
+  function describeAhead(action){
+    if(!action)return '';
+    const [verb,t,...rest]=action.split(' ');
+    if(verb==='pass')return '跳过';
+    if(verb==='kita')return '拔北，等补摸';
+    if(verb==='ankan'||verb==='kakan')return (verb==='ankan'?'暗杠':'加杠')+tileName(t);
+    if(verb==='discard'||verb==='riichi')return (verb==='riichi'?'立直打':'打')+tileName(t);
+    if(verb==='daiminkan')return '明杠，等补摸';
+    const at=rest.indexOf('then');
+    return (verb==='pon'?'碰':'吃')+(at>=0?'，再打'+tileName(rest[at+1]):'');
+  }
+  function displayAhead(p){
+    if(!p||p.id!==aheadId||tableStatus!=='等待自己的出牌回合'||p.round!==latestHandKey)return;
+    const lines=p.examples.map(b=>(b.cloud?'云端预案 · ':'')+(b.when==='draw'?'若摸':b.when==='left'?'若上家打':'若他家打')+tileName(b.tile)+'，'+
+      (b.complete?'按牌桌确认自摸':describeAhead(b.action)));
+    const styles={balance:'攻守均衡',speed:'优先速度',value:'优先打点',defend:'优先防守'};
+    const source=p.model?p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（对照 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
+    render('等待自己的出牌回合',lines.join('。'),[p.count?'本机已推演 '+p.count+' 种情况':'正在推演下一巡',source].filter(Boolean).join(' · '));
+    cue.dataset.ahead='waiting';
   }
   function compareLast(state){
     if(state?.roundNumber!==lastRound){lastRound=state?.roundNumber;reviewText='';}
@@ -211,10 +231,14 @@
     if(!m.state)paintGuide(null);
     else if(!call && !special && !phase && m.status!=='rank' && !coachJournal.needsRule() && selected!=='other'){
       const guideVersion=version;
-      chrome.runtime.sendMessage({...m.state,kind:'guide',history:currentHandHistory(m.state),display:win?'win':'',win:m.win,tile:m.tile||m.state.tile}).then(res=>{
-        if(stillCurrent(guideVersion))showGuide(res?.guide);
+      const ponder=m.status==='等待自己的出牌回合'&&!!latestHandKey;
+      chrome.runtime.sendMessage({...m.state,kind:'guide',history:currentHandHistory(m.state),display:win?'win':'',win:m.win,tile:m.tile||m.state.tile,
+        ponder,aheadRound:latestHandKey}).then(res=>{
+        if(stillCurrent(guideVersion)){showGuide(res?.guide);aheadId=res?.preview?.id||null;displayAhead(res?.preview);}
       }).catch(()=>{if(version===guideVersion)paintGuide(null);});
     }
+    if(!m.state||win||special||phase||(!decision&&m.status!=='等待自己的出牌回合')||coachJournal.needsRule()||selected==='other')
+      chrome.runtime.sendMessage({kind:'ahead-stop'}).catch(()=>{});
     if(!call && !win && !special && !phase && m.status!=='rank') return;
     const token=version;
     // Keep the original countdown across tab changes. Without a reported
@@ -246,12 +270,15 @@
     function paintChoice(result,hint=''){
       const a=result?.advice,cloud=!!result?.cloudReceipt;
       const elapsed=Math.round(performance.now()-(m.receivedAt??m.start));
-      const finalLabel=result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
+      const finalLabel=result?.aheadAgreed?'本机 S42 · 与云端回合前预案同选':result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
         result?.s42Reason==='clear_discard'?'本机 S42 · 牌效一致':'';
       const indicator=finalLabel?[finalLabel,result.cloudReview?'已比较云端建议':'可立即打'].join(' · '):
         cloud?[hint,result.engine,(elapsed/1000).toFixed(2)+' 秒'].filter(Boolean).join(' · '):hint;
       const defending=result?.s42Reason==='protect_lead';
-      const badge=[indicator,!defending&&result?.guide?.valueHint].filter(Boolean).join(' · ');
+      const planName=result?.prior?.reported?(result.prior.covered?'云端预案':'按云端方向推演'):'本机预案';
+      const earlier=result?.prior&&!result.aheadAgreed&&!finalLabel?
+        (actionText(a||{})===result.prior.action?planName+'也选这手':planName+'原选'+describeAhead(result.prior.action)):'';
+      const badge=[indicator,earlier,!defending&&result?.guide?.valueHint].filter(Boolean).join(' · ');
       if(!a){
         if(result?.note){render(result.note,extras,badge);return;}
         if(special){showGuide(result?.guide);render(specialText,'请看牌桌上的可选操作',badge);}
@@ -301,9 +328,11 @@
       const a=result?.advice,receipt=result?.cloudReceipt,action=a&&actionText(a);
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
       if(result?.s42Reason)cue.dataset.s42Reason=result.s42Reason;
+      if(result?.prior)cue.dataset.ahead=result.aheadAgreed?'agreed':'checked';
       if(!cursor || !action)return;
       unrecorded={cursor,display:{phase,action,reason:result?.s42Reason||reason,eventRule:selected,
         ...(result?.cloudReview?{cloudReview:result.cloudReview}:{}),
+        ...(result?.prior?{prior:result.prior,aheadAgreed:!!result.aheadAgreed}:{}),
         ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
         source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
@@ -314,7 +343,7 @@
       const cloudStop=timing.stop;
       const remaining=Math.max(0,cloudStop-performance.now()-60);
       const result=await chrome.runtime.sendMessage({...m.state,kind:special?m.status:m.state.kind,
-        history,modelWaitMs:Math.min(200,Math.max(0,deadline-performance.now()-35)),
+        history,aheadRound:latestHandKey,modelWaitMs:Math.min(200,Math.max(0,deadline-performance.now()-35)),
         planWaitMs:remaining,planExpiresAt:Date.now()+remaining,cloudForeground:!document.hidden});
       if(!stillCurrent(token)){release(result?.cloudTicket);return;}
       const waiting=result?.cloudTicket;
@@ -389,6 +418,7 @@
     if(viewPort)return;
     const port=chrome.runtime.connect({name:'riichi-coach-view'});viewPort=port;
     port.onMessage.addListener(m=>{
+      if(port===viewPort&&m?.kind==='ahead-ready'){displayAhead(m.preview);return;}
       if(port===viewPort && (m?.kind==='coach-engine-changed' || m?.kind==='coach-link-lost')){
         checkAgain=checkingLink;linkBackoff=1500;scheduleLinkCheck(100);
       }

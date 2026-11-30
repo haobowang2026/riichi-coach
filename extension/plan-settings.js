@@ -1,6 +1,6 @@
 (()=>{
   const $=id=>document.getElementById(id);
-  const controls=['signin','model','enable','disconnect','local','refresh'];
+  const controls=['signin','model','enable','disconnect','local','refresh','ahead'];
   const port=chrome.runtime.connect({name:'riichi-plan-settings'});
   let working=false;
   function setBusy(on){
@@ -14,6 +14,8 @@
     $('status').textContent=cloud?'当前使用 ChatGPT 订阅云端 · '+(s.error?'请查看连接状态':s.transportReady||s.networkVerified?'云端已连通':'授权已保存，正在连接'):
       s.enabled?'云端等待授权，当前使用本机建议':'当前使用本机教练';
     $('selectArea').hidden=!linked;
+    $('aheadArea').hidden=$('aheadHelp').hidden=!cloud;
+    $('ahead').checked=s.anticipate===true;
     $('signin').hidden=linked&&s.sharing;
     $('signin').querySelector('span').textContent=linked?'授权使用 ChatGPT 套餐':'使用 ChatGPT 登录';
     $('account').textContent=s.account?'已连接 '+s.account:'';
@@ -46,6 +48,7 @@
   $('signin').onclick=()=>run('login');$('cancel').onclick=()=>call('cancel').catch(()=>{});
   $('enable').onclick=()=>run('enable',{model:$('model').value});$('local').onclick=()=>run('local');
   $('refresh').onclick=()=>run('verify');$('disconnect').onclick=()=>run('disconnect');
+  $('ahead').onchange=()=>run('anticipate',{enabled:$('ahead').checked});
   $('dismiss').onclick=()=>{$('welcome').close();void run('welcome');};
   port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;});
   void run('status');

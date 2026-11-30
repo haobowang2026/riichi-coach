@@ -156,6 +156,13 @@
         entry.cloudReview={action:review.action,requestedModel:model(review.requested),reportedModel:model(review.reported),
           ms:Math.max(0,Math.min(600000,Math.round(review.ms)||0))};
       }
+      const prior=v.prior;
+      if(prior&&Number.isInteger(prior.step)&&prior.step>=0&&prior.step<c.step&&['draw','left','pon'].includes(prior.when)&&
+         /^(?:[0-9][mps]|[1-7]z)$/.test(prior.tile)&&typeof prior.action==='string'&&/^[a-z0-9 ]{2,58}$/.test(prior.action)){
+        entry.prior={step:prior.step,when:prior.when,tile:prior.tile,action:prior.action,model:model(prior.reported),effort:model(prior.effort),
+          style:['balance','speed','value','defend'].includes(prior.style)?prior.style:null,covered:prior.covered===true};
+        entry.aheadAgreed=v.aheadAgreed===true&&entry.source==='s42'&&!!entry.prior.model&&entry.prior.action===entry.action;
+      }
       if(['standard','other'].includes(v.eventRule)||coachEvents.special(v.eventRule))entry.eventRule=v.eventRule;
       if(v.eventRule==='dragon'&&Number.isInteger(v.dragonSeat)&&v.dragonSeat>=0&&v.dragonSeat<4)entry.dragonSeat=v.dragonSeat;
       if(v.eventRule==='arcana'&&Number.isInteger(v.spellCode)&&coachEvents.cards(v.spellCode).every(n=>n>=1&&n<=5))entry.spellCode=v.spellCode;

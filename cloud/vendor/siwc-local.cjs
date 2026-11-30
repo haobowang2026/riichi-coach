@@ -3043,6 +3043,7 @@ var PlanSocket = class {
           resolve({
             text,
             reportedModel: typeof m.response.model === "string" ? m.response.model : void 0,
+            reportedEffort: isObject(m.response.reasoning) && typeof m.response.reasoning.effort === "string" ? m.response.reasoning.effort : void 0,
             reportedTier: typeof m.response.service_tier === "string" ? m.response.service_tier : void 0,
             timing: { transport: "socket", firstEventMs, firstTextMs, completedMs: Math.round(performance.now() - start) }
           });
@@ -24465,7 +24466,7 @@ async function streamResponse(accessToken, options, signal, socket) {
       throw new ChatGPTError("invalid_stream", "ChatGPT did not return the expected response stream.", true, response.status);
     }
     let completed = false;
-    let reportedModel, reportedTier;
+    let reportedModel, reportedTier, reportedEffort;
     let text = "";
     for await (const event of result.data) {
       requestSignal.throwIfAborted();
@@ -24482,6 +24483,7 @@ async function streamResponse(accessToken, options, signal, socket) {
         throw new ChatGPTError("response_incomplete", "ChatGPT stopped before completing the response. You can keep the partial text or try again.", true);
       } else if (event.type === "response.completed") {
         reportedModel = isObject(event.response) && typeof event.response.model === "string" ? event.response.model : void 0;
+        reportedEffort = typeof event.response?.reasoning?.effort === "string" ? event.response.reasoning.effort : void 0;
         reportedTier = isObject(event.response) && typeof event.response.service_tier === "string" ? event.response.service_tier : void 0;
         completed = true;
         break;
@@ -24489,7 +24491,7 @@ async function streamResponse(accessToken, options, signal, socket) {
     }
     requestSignal.throwIfAborted();
     if (!completed) throw new ChatGPTError("stream_interrupted", "The response ended before completion. You can keep the partial text or try again.", true);
-    return { text, reportedModel, reportedTier, timing: { transport: "http", headersMs, firstTextMs, completedMs: Math.round(performance.now() - sentAt) } };
+    return { text, reportedModel, reportedTier, reportedEffort, timing: { transport: "http", headersMs, firstTextMs, completedMs: Math.round(performance.now() - sentAt) } };
   } catch (error) {
     if (signal.aborted) throw new ChatGPTError("cancelled", "The response was cancelled.");
     if (error instanceof ChatGPTError) throw error;

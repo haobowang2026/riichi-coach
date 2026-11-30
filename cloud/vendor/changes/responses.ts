@@ -9,7 +9,7 @@ export async function streamResponse(
   accessToken: string,
   options: StreamResponseOptions,
   signal: AbortSignal, socket?: PlanSocket,
-): Promise<{ text: string; reportedModel?: string; reportedTier?: string; timing: { transport: "http"|"socket"; headersMs?: number; firstEventMs?: number; firstTextMs: number; completedMs: number } }> {
+): Promise<{ text: string; reportedModel?: string; reportedTier?: string; reportedEffort?: string; timing: { transport: "http"|"socket"; headersMs?: number; firstEventMs?: number; firstTextMs: number; completedMs: number } }> {
   const input = typeof options.input === "string" ? [{ role: "user" as const, content: options.input }] : options.input;
   if (!Array.isArray(input) || input.some((message) =>
     !isObject(message) || !["user", "assistant", "developer"].includes(String(message.role)) || typeof message.content !== "string"
@@ -65,7 +65,7 @@ export async function streamResponse(
     }
 
     let completed = false;
-    let reportedModel: string | undefined, reportedTier: string | undefined;
+    let reportedModel: string | undefined, reportedTier: string | undefined, reportedEffort: string | undefined;
     let text = "";
     for await (const event of result.data) {
       requestSignal.throwIfAborted();
@@ -82,6 +82,7 @@ export async function streamResponse(
         throw new ChatGPTError("response_incomplete", "ChatGPT stopped before completing the response. You can keep the partial text or try again.", true);
       } else if (event.type === "response.completed") {
         reportedModel = isObject(event.response) && typeof event.response.model === "string" ? event.response.model : undefined;
+        reportedEffort = typeof event.response?.reasoning?.effort === "string" ? event.response.reasoning.effort : undefined;
         reportedTier = isObject(event.response) && typeof event.response.service_tier === "string" ? event.response.service_tier : undefined;
         completed = true;
         break;
@@ -90,7 +91,7 @@ export async function streamResponse(
     // The SDK may finish iteration on an aborted connection without throwing.
     requestSignal.throwIfAborted();
     if (!completed) throw new ChatGPTError("stream_interrupted", "The response ended before completion. You can keep the partial text or try again.", true);
-    return { text, reportedModel, reportedTier, timing: { transport:"http", headersMs, firstTextMs, completedMs: Math.round(performance.now()-sentAt) } };
+    return { text, reportedModel, reportedTier, reportedEffort, timing: { transport:"http", headersMs, firstTextMs, completedMs: Math.round(performance.now()-sentAt) } };
   } catch (error) {
     if (signal.aborted) throw new ChatGPTError("cancelled", "The response was cancelled.");
     if (error instanceof ChatGPTError) throw error;

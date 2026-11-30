@@ -38,6 +38,12 @@ def render_archive(doc, dest):
                     if isinstance(alternative, dict) and isinstance(alternative.get('action'), str):
                         name = alternative.get('reportedModel') or '云端'
                         engine += '（' + str(name) + ' 提议 ' + alternative['action'] + '）'
+                prior = sig.get('prior')
+                if isinstance(prior,dict) and isinstance(prior.get('action'),str):
+                    origin = str(prior.get('model') or '本机')
+                    if prior.get('effort') == 'high': origin += ' 高思考'
+                    plan_label = '方案' if prior.get('covered') else '方向下的本机预案' if prior.get('model') else '预案'
+                    engine += '（回合前' + origin + plan_label + ' ' + prior['action'] + '）'
                 seen.append((label, d.get('turn',''), sig['action'], engine, sig.get('elapsedMs','')))
     diffs = [(r['round'],r['turn'],r['actual'],r['best']) for r in result['disagreements']]
     place = '第 '+str(result['place'])+' 名' if result['place'] else '顺位未记录'

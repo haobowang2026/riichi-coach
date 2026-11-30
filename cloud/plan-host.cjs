@@ -56,11 +56,12 @@ async function handle(req){
     else if(req.kind==='plan-cancel'){client.cancelSignIn();data=await service.status();}
     else if(req.kind==='plan-release'){
       windows.get(req.ticket)?.abort();data={ok:true};
-    }else if(req.kind==='plan-choice'){
+    }else if(req.kind==='plan-choice'||req.kind==='plan-ahead'){
       const ticket=typeof req.ticket==='string' && /^[a-f0-9-]{36}$/.test(req.ticket)?req.ticket:null;
       const controller=new AbortController();if(ticket)windows.set(ticket,controller);
       const tier=process.argv.includes('--bench-transport') && ['standard','fast','priority'].includes(req.trialTier)?req.trialTier:benchmarkTier;
-      try{data=await service.choose(req.board,req.expiresAt,benchmarkModel,controller.signal,tier);}
+      const ahead=req.kind==='plan-ahead';
+      try{data=await service.choose(ahead?req.cases:req.board,req.expiresAt,benchmarkModel,controller.signal,tier,ahead);}
       finally{if(ticket && windows.get(ticket)===controller)windows.delete(ticket);}
     }
     else throw Object.assign(Error(),{code:'invalid_request'});
