@@ -1,0 +1,294 @@
+// Only numeric game facts and enumerated moves cross the cloud boundary.
+const planPipe=coachNativePipe('org.riichicoach.desktop.plan',()=>{
+  planStatusAt=0;planGeneration++;meldPlans.clear();
+  for(const t of planTickets.values()){t.retired=true;}planTickets.clear();
+  for(const view of planViews)if(view.name==='riichi-coach-view')try{view.postMessage({kind:'coach-link-lost'});}catch{}
+});
+const planViews=new Set(),planTickets=new Map(),meldPlans=new Map();
+let planGeneration=0,planStatusAt=0,profileLookup=null;
+function setPlanStatus(state,notify=false){
+  if(!state)return;
+  const old=planPipe.state;
+  const changed=!old || !!old.enabled!==!!state.enabled || !!old.sharing!==!!state.sharing || old.model!==state.model;
+  planPipe.state={enabled:!!state.enabled,sharing:!!state.sharing,status:state.status,model:state.model||'',error:state.error||null,
+    transportReady:state.transportReady===true,networkVerified:state.networkVerified===true};
+  planStatusAt=Date.now();
+  if(changed||notify){
+    planGeneration++;meldPlans.clear();for(const ticket of planTickets.values())retireCloud(ticket);
+    for(const view of planViews)try{view.postMessage({kind:'coach-engine-changed'});}catch{}
+  }
+}
+async function lookupPlan(detail=false,fresh=false){
+  if(!detail && profileLookup)return profileLookup;
+  const action=readPlan(detail,fresh);
+  if(detail)return action;
+  profileLookup=action;
+  try{return await action;}finally{if(profileLookup===action)profileLookup=null;}
+}
+async function readPlan(detail,fresh){
+  if(!await planPipe.warm(5000))return null;
+  if(!detail && !fresh && planPipe.state && Date.now()-planStatusAt<15000)return planPipe.state;
+  const m=await planPipe.rpc({kind:'plan-status',detail,verify:detail && fresh===true},detail?23000:1600);
+  if(m?.error)return detail?{error:m.error}:planPipe.state?{...planPipe.state,error:m.error,transportReady:false,networkVerified:false}:null;
+  if(!m && fresh)return null;
+  if(m?.data)setPlanStatus(m.data);
+  return detail?m?.data||null:planPipe.state;
+}
+chrome.runtime.onConnect?.addListener(view=>{
+  if(view.name!=='riichi-coach-view' && view.name!=='riichi-plan-settings')return;
+  planViews.add(view);
+  if(view.name==='riichi-coach-view'){void lookupPlan().catch(()=>{});void s42Native.warm().catch(()=>{});}
+  view.onDisconnect.addListener(()=>{
+    planViews.delete(view);
+    if(view.sender)meldPlans.delete(ownerOf(view.sender));
+    if(![...planViews].some(v=>v.name==='riichi-coach-view'))s42Pipe.close();
+    if(!planViews.size){for(const ticket of planTickets.values())retireCloud(ticket);meldPlans.clear();planPipe.close();planStatusAt=0;}
+  });
+});
+function planSetup(sender){
+  return sender.id===chrome.runtime.id && (sender.url||'').split(/[?#]/)[0]===chrome.runtime.getURL('plan.html');
+}
+function loadedReceipt(sender){
+  if(!planPipe.state || sender.id!==chrome.runtime.id)return;
+  const path=(sender.url||'').split(/[?#]/)[0];
+  const surface=path===chrome.runtime.getURL('upgrade.html')?'upgrade':path===chrome.runtime.getURL('plan.html')?'settings':sender.tab?'game':null;
+  if(surface)void planPipe.rpc({kind:'plan-loaded',surface,version:chrome.runtime.getManifest().version,extension:chrome.runtime.id},1000);
+}
+function cloudMenu(s,items,options){
+  const menu=new Map(),byKey=new Map(items.map(c=>[c.key,c]));
+  function cut(verb,c,reach=false){
+    const action=verb+' '+c.tile,options=coachEvents.origins(s,c.tile);
+    const entry=reach?{key:c.key,reach}:{key:c.key};
+    menu.set(action,options.length?{...entry,origin:options[0]}:entry);
+    if(options.length===2)menu.set(action+' held',{...entry,origin:'held'});
+  }
+  for(const opt of options){
+    const c=byKey.get(opt.key);
+    if(opt.kita)menu.set('kita',{key:opt.key});
+    else if(opt.code===37)cut('riichi',c,true);
+    else if(opt.type)menu.set((opt.type===4?'ankan ':'kakan ')+modelTiles[opt.tileCode],{key:opt.key});
+    else if(opt.code===45)menu.set('pass',{key:opt.key});
+    else if(c?.type===1)cut('discard',c);
+    else if(c?.type===5)menu.set('daiminkan '+c.used.join(' '),{key:c.key});
+    else if(c&&(c.type===2||c.type===3)){
+      const blocked=kuikae(s.tile,c.used,c.type);
+      for(const t of new Set(c.hand))if(!blocked.includes(normal(t))){
+        const label=(c.type===2?'chi ':'pon ')+c.used.join(' ')+' then '+t;
+        menu.set(label,{key:c.key,follow:[t]});
+      }
+    }
+  }
+  return menu;
+}
+// One-ply check for an open hand without an established value-honor set.
+// Count a draw only if some legal subsequent discard leaves a live, ordinary
+// ron wait. Returning null means the optional calculation was not completed.
+function openTenpaiDraws(hand,groups,s,known,firstOut,deadline){
+  const rivers=s.rivers.slice();
+  if(firstOut)rivers[s.seat]=[...rivers[s.seat],firstOut];
+  const next={...s,rivers};
+  let copies=0;
+  for(const draw of shapeDraws(hand,groups,s,known,1)){
+    if(!draw.left)continue;
+    const drawn=[...hand,draw.tile],newKnown={...known,[draw.tile]:(known[draw.tile]||0)+1};
+    for(const out of new Set(drawn.map(normal))){
+      if(performance.now()>=deadline)return null;
+      const after=drawn.slice();after.splice(after.findIndex(t=>normal(t)===out),1);
+      if(xiangting(shapeFor(after,groups))!==0)continue;
+      const ready=evaluate(after,groups,next,newKnown,out);
+      if(!ready.furiten && ready.yakuOuts>0){copies+=draw.left;break;}
+    }
+  }
+  return copies;
+}
+function decisionEvidence(s,items,menu){
+  const known=knownCounts(s),calls=[],waits=[],deadline=performance.now()+35;
+  for(const c of items){
+    const m=c.metrics;
+    let action;
+    if(c.type===1)action='discard '+c.tile;
+    else if(c.type===0)action='pass';
+    else if(c.type===5)action='daiminkan '+c.used.join(' ');
+    else action=(c.type===2?'chi ':'pon ')+c.used.join(' ')+' then '+c.follow;
+    if(!menu.has(action))continue;
+    const hand=afterMove(c),out=c.type===1?c.tile:c.follow;
+    if(s.kind==='call'){
+      const fixedValueHan=c.groups.reduce((han,g)=>{
+        const t=normal(g.tiles[0]);if(t[1]!=='z')return han;
+        return han+Number(+t[0]>=5)+Number(+t[0]===s.wind+1)+Number(+t[0]===s.seatWind+1);
+      },0);
+      const bonus=hand.concat(c.groups.flatMap(g=>g.tiles)).reduce((sum,t)=>sum+tileCost(t,s),northBonus(s,s.seat));
+      const live=m.open && m.distance===1 && !fixedValueHan && performance.now()<deadline ?
+        openTenpaiDraws(hand,c.groups,s,known,out,deadline):null;
+      calls.push([action,m.distance,m.outs,!m.open,fixedValueHan,bonus,live]);
+    }
+    // Pre-kan shapes await a replacement draw. Their final score is unknown.
+    if(m.distance!==0 || c.type===5 || s.players===3)continue;
+    const origins=c.type===1?coachEvents.origins(s,c.tile):[];
+    for(const [i,origin] of (origins.length?origins:[null]).entries()){
+      const value=!origin && c.ready || readyValue(hand,c.groups,s,known,out,origin);
+      for(const plan of [value,value.alternative].filter(Boolean)){
+        const label=(plan.reach && c.type===1?'riichi '+c.tile:action)+(i===1?' held':'');
+        if(!menu.has(label))continue;
+        const scores=plan.wins.filter(w=>w.ron>0).map(w=>w.ron);
+        const limit=s.seatWind===0?12000:8000;
+        const bigOuts=plan.wins.reduce((n,w)=>n+(w.ron>=limit?w.left:0),0);
+        waits.push([label,plan.ronOuts,scores.length?Math.min(...scores):0,scores.length?Math.max(...scores):0,Math.round(plan.mean),bigOuts]);
+      }
+    }
+  }
+  const value=valueEvidence(s,items,menu);
+  return {calls,waits,...(value?{value}: {})};
+}
+function cloudBoard(s,items,menu,history){
+  const melds=s.tableMelds||Array.from({length:s.players},(_,i)=>i===s.seat?s.groups:[]);
+  const last=history?.events?.at(-1)?.move;
+  const opponents=threats(s);
+  const north=canExtractNorth(s)?afterNorth(s):null;
+  const chants=s.chants,calledRiver=chants && last?.type==='discard' && s.kind==='call'?
+    coachEvents.chants({...history,events:history.events.slice(0,-1)},s.players)?.[last.seat]:null;
+  return {players:s.players,seat:s.seat,seatWind:s.seatWind,roundWind:s.wind,handNo:(s.seat-s.seatWind+s.players)%s.players+1,
+    honba:s.honba||0,sticks:s.sticks||0,remaining:s.wall,scores:s.scores,hand:s.hand,doraIndicators:s.indicators,
+    rivers:s.rivers,melds:melds.map(r=>r.map(g=>({tiles:g.tiles,closed:!!g.closed}))),
+    riichi:s.threats,passedAfterRiichi:s.passedRiichi||Array.from({length:s.players},()=>[]),furiten:!!s.furiten,offered:s.tile||null,drawn:s.lastDraw||null,
+    ...(s.eventRule?{eventRule:s.eventRule}:{}),...(chants?{chantRows:chants,
+      chantCutHan:[1,2].map(n=>coachEvents.chantHan(coachEvents.advance(chants[s.seat],n))),
+      ...(calledRiver?{chantAfterClaim:calledRiver}:{})}:{}),
+    ...(s.players===3?{kitaCounts:s.kitaCounts}:{}),...(north?{afterKita:[north.distance,north.outs]}:{}),
+    fromSeat:s.kind==='call' && last?.type==='discard'?last.seat:null,
+    efficiency:items.filter(c=>c.type===1).map(c=>[c.tile,c.metrics.distance,c.metrics.outs,c.metrics.yakuOuts,
+      tileCost(c.tile,s),opponents.filter(i=>safeFor(c.tile,s,i)),!!c.metrics.furiten]),
+    ...decisionEvidence(s,items,menu),choices:[...menu.keys()].sort()};
+}
+function ownerOf(sender){return [sender.tab?.id,sender.frameId,sender.documentId||''].join('/');}
+const tileSetKey=tiles=>[...tiles].sort().join(',');
+const meldKey=groups=>groups.map(g=>[!!g.closed,tileSetKey(g.tiles)]);
+function publicPosition(s){
+  return JSON.stringify([s.eventRule,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
+    s.rivers,s.threats,s.passedRiichi,!!s.riichi,!!s.furiten,s.kitaCounts,s.tableMelds?.map((g,i)=>i===s.seat?null:meldKey(g))]);
+}
+function rememberMeld(t,pick,receipt){
+  if(t.s.kind!=='call' || t.s.eventRule==='chant')return;
+  meldPlans.delete(t.owner);
+  if(!receipt.reported || ![2,3].includes(pick?.type))return;
+  const offer=t.history.events.at(-1)?.move;
+  if(offer?.type!=='discard' || offer.tile!==t.s.tile)return;
+  meldPlans.set(t.owner,{step:t.s.step,expires:Date.now()+30000,round:t.s.roundNumber,state:publicPosition(t.s),
+    prefix:JSON.stringify(t.history.events),type:pick.type===2?'chi':'pon',from:offer.seat,tile:offer.tile,
+    used:tileSetKey(pick.used),hand:tileSetKey(pick.hand),groups:JSON.stringify(meldKey(pick.groups)),
+    visible:tileSetKey([...t.s.visible,...pick.used]),discard:pick.follow,receipt});
+}
+function continuedMeld(s,items,options,history,start,owner){
+  const p=meldPlans.get(owner);if(!p)return null;
+  if(p.round===s.roundNumber && p.step===s.step && Date.now()<p.expires)return null;
+  const move=history?.events?.at(-1)?.move;
+  const discard=items.find(c=>c.type===1 && c.tile===p.discard);
+  const eligible=s.kind==='rank' && p.step+1===s.step && p.expires>Date.now() && !s.allowReach && !s.selfKans?.length && !s.canKita &&
+    !s.lastDraw && !s.calls?.length && move?.type===p.type && move.seat===s.seat && discard && publicPosition(s)===p.state &&
+    tileSetKey(s.hand)===p.hand && tileSetKey(s.visible)===p.visible && JSON.stringify(meldKey(s.groups))===p.groups &&
+    JSON.stringify(history.events.slice(0,-1))===p.prefix;
+  if(eligible && move.tiles?.length===3 && move.from?.length===3){
+    const other=move.from.findIndex(i=>i!==s.seat);
+    const used=move.tiles.filter((_,i)=>move.from[i]===s.seat);
+    const chosen=used.length===2 && move.from[other]===p.from && move.tiles[other]===p.tile && tileSetKey(used)===p.used &&
+      verifiedPick(s,items,{key:discard.key},options);
+    if(chosen){
+      const result=decisionReply(s,items,chosen,start,'ChatGPT 订阅 · '+p.receipt.reported+(s.players===3?' · 三麻':s.eventRule?' · '+coachEvents.names[s.eventRule]:'')+' · 鸣牌时已选');
+      return {...result,cloudReceipt:{...p.receipt,fromStep:p.step}};
+    }
+  }
+  meldPlans.delete(owner);return null;
+}
+function retireCloud(t){
+  t.retired=true;planTickets.delete(t.id);
+  if(t.sent && !t.settled)void planPipe.rpc({kind:'plan-release',ticket:t.id},350);
+}
+function releaseCloud(ticket,sender){
+  const t=planTickets.get(ticket);
+  if(t && t.owner===ownerOf(sender))retireCloud(t);
+}
+function cloudTicket(s,items,options,history,start,owner){
+  if(!planPipe.state.sharing)return {cloudNote:'套餐尚未授权'};
+  if(planPipe.state.error)return {cloudNote:planPipe.state.error.message};
+  if(!history)return {cloudNote:'当前手牌记录待同步'};
+  // Do not spend plan usage for automatic wins, idle/hidden windows or a
+  // forced action. A real foreground decision gets at most one request.
+  const age=performance.now()-start;
+  const now=Date.now(),ms=Math.min(7000,Math.max(0,(s.planWaitMs||0)-age));
+  const expiresAt=Math.min(now+ms,Number.isFinite(s.planExpiresAt)?s.planExpiresAt:Infinity);
+  if(expiresAt-now<350)return {cloudNote:'操作时间较短，已用本机建议'};
+  const menu=cloudMenu(s,items,options);
+  if(menu.size<2)return {};
+  for(const t of planTickets.values())if(now>=t.expiresAt || t.owner===owner)retireCloud(t);
+  const t={id:crypto.randomUUID(),owner,generation:planGeneration,s,items,options,menu,start,history,expiresAt};
+  planTickets.set(t.id,t);
+  if(s.cloudForeground===true)queueMicrotask(()=>startCloud(t));
+  return {cloudTicket:t.id,cloudWaitMs:Math.max(0,expiresAt-Date.now())};
+}
+async function prepareCloud(s,items,history,start,sender){
+  const owner=ownerOf(sender),options=modelOptions(s,items);
+  const synced=history?.events?.length && history.events.at(-1).step===s.step?history:null;
+  const carried=planPipe.state?.sharing && synced && continuedMeld(s,items,options,synced,start,owner);
+  if(carried)return carried;
+  const ticket=cloudTicket(s,items,options,synced,start,owner);
+  const budget=Math.min(90,Math.max(0,(s.modelWaitMs??0)-(performance.now()-start)));
+  let preferred=null;
+  if(s.players===4 && !s.eventRule && synced && s.cloudForeground===true && budget>=15 && options.length>1){
+    const answer=await s42Native.ask({kind:s.kind,round:synced,seat:s.seat,hand:s.hand,step:s.step,options},budget).catch(()=>null);
+    preferred=verifiedPick(s,items,answer,options);
+  }
+  return {...decisionReply(s,items,preferred,start),...ticket};
+}
+async function takeCloud(ticket,sender){
+  const t=planTickets.get(ticket);
+  if(!t || t.owner!==ownerOf(sender))return {cloudNote:'本巡已结束'};
+  try{return await startCloud(t);}
+  finally{if(planTickets.get(ticket)===t)planTickets.delete(ticket);}
+}
+function startCloud(t){
+  if(!t.promise)t.promise=fetchCloud(t).catch(()=>({cloudNote:'云端暂不可用',cloudCode:'connection'})).finally(()=>{t.settled=true;});
+  return t.promise;
+}
+async function fetchCloud(t){
+  if(t.retired || t.generation!==planGeneration || !planPipe.state?.enabled)return {cloudNote:'本巡已结束'};
+  if(t.expiresAt-Date.now()<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
+  const board=cloudBoard(t.s,t.items,t.menu,t.history),left=t.expiresAt-Date.now();
+  if(left<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
+  t.sent=true;
+  const m=await planPipe.rpc({kind:'plan-choice',ticket:t.id,board,expiresAt:t.expiresAt},left);
+  if(t.retired || t.generation!==planGeneration || !planPipe.state?.enabled)return {cloudNote:'本巡已结束'};
+  if(!m && Date.now()+50<t.expiresAt)return {cloudNote:'订阅连接未就绪',cloudCode:'connection'};
+  if(!m || Date.now()>=t.expiresAt)return {cloudNote:'云端超时',cloudCode:'timeout'};
+  if(m.error)return {cloudNote:m.error.stage==='catalog' && m.error.code==='timeout'?'等待模型目录超时':m.error.message||'云端暂不可用',cloudCode:m.error.code};
+  const selected=t.menu.get(m.data?.action);
+  const preferred=verifiedPick(t.s,t.items,selected,t.options);
+  if(!preferred)return {cloudNote:'云端动作未通过牌桌校验',cloudCode:'invalid_choice'};
+  const requested=m.data.requestedModel||m.data.model;
+  const reported=m.data.reportedModel||null;
+  const label=(reported||('请求 '+requested))+(['fast','priority'].includes(m.data.reportedTier)?' · Fast':'')+
+    (t.s.players===3?' · 三麻':t.s.eventRule?' · '+coachEvents.names[t.s.eventRule]:'');
+  const result=decisionReply(t.s,t.items,preferred,t.start,'ChatGPT 订阅 · '+label);
+  if(result.advice?.pass && board.calls.some(row=>row[0]==='pass' && row[3])){
+    const noRon=board.calls.find(row=>row[0].includes(' then ') && row[6]===0 && row[1]===1 && row[2]>0);
+    if(noRon){
+      const follow=noRon[0].split(' then ')[1],call=noRon[0].startsWith('pon ')?'碰':'吃';
+      const line=call+guideTile(t.s.tile)+'后打'+guideTile(follow)+'仍为一向听，'+noRon[2]+'枚未见进张均不能直接变成可普通荣和的活听。跳过可保留门清。';
+      result.advice.reason='保留门清和立直机会';if(result.guide)result.guide.lesson=line;
+    }
+  }
+  const receipt={requested,reported,ms:m.data.ms,tier:m.data.reportedTier||null,transport:m.data.timing?.transport||null};
+  if(!t.retired && Date.now()<t.expiresAt)rememberMeld(t,preferred.pick,receipt);
+  return {...result,cloudReceipt:receipt};
+}
+async function planSettings(msg){
+  if(msg.action==='status'||msg.action==='verify')return await lookupPlan(true,msg.action==='verify')||{error:{message:'本机订阅连接未就绪'}};
+  if(!await planPipe.warm(5000))return {error:{message:'本机订阅连接未就绪'}};
+  let command,budget=12000;
+  if(msg.action==='login'){command={kind:'plan-login'};budget=610000;}
+  else if(msg.action==='cancel')command={kind:'plan-cancel'};
+  else if(['local','welcome','enable','disconnect'].includes(msg.action))command={kind:'plan-configure',action:msg.action,model:msg.model};
+  else return {error:{message:'未知设置'}};
+  const m=await planPipe.rpc(command,budget);
+  if(m?.data){setPlanStatus(m.data,true);return m.data;}
+  return {error:m?.error||{message:'连接暂时没有回应'}};
+}

@@ -1,0 +1,71 @@
+const coachJournal=(() => {
+  const key='riichi-coach-tab-v1';
+  let round=null,cursor=null;
+  const steps=new Map();
+  const ruleKey='riichi-coach-match-rule-v1';
+  let chosen=null,lastHand=null,openingMarkers=null;
+  try{
+    const v=JSON.parse(sessionStorage.getItem(ruleKey));
+    if(v && (['standard','other'].includes(v.rule)||coachEvents.special(v.rule)) && (v.hand===null||typeof v.hand==='string'))chosen=v;
+  }catch{}
+  function saveChoice(){try{if(chosen)sessionStorage.setItem(ruleKey,JSON.stringify(chosen));else sessionStorage.removeItem(ruleKey);}catch{}}
+  function selectRule(rule){
+    if(rule!=='standard' && (rule!=='other'&&!coachEvents.special(rule)||lastHand?.players===3))return false;
+    chosen={rule,hand:lastHand?.key||null};saveChoice();return true;
+  }
+  function bindHand(h,r){
+    if(!h || !r?.move)return;
+    if(h.key!==lastHand?.key){
+      if(chosen?.hand && chosen.hand!==h.key &&
+         (!lastHand || h.wind===0 && h.dealer===0 && h.honba===0 || h.players!==lastHand.players))chosen=null;
+      if(h.players!==4)chosen=null;
+      lastHand=h;openingMarkers=null;
+      if(chosen)chosen.hand=h.key;
+      saveChoice();
+    }
+    if(r.move.type==='start'){
+      openingMarkers=(r.markers||r.move.indicators||[]).length;
+      if(openingMarkers===1 && ['eclipse','fever'].includes(chosen?.rule)){chosen=null;saveChoice();}
+    }
+  }
+  function finishHand(key){
+    if(!key||key!==lastHand?.key)return;
+    lastHand=null;chosen=null;openingMarkers=null;saveChoice();
+    document.dispatchEvent(new Event('local-riichi-rule-ended-v1'));
+  }
+  let session=crypto.randomUUID();
+  try{
+    const previous=sessionStorage.getItem(key);
+    if(previous && /^[a-f0-9-]{36}$/.test(previous))session=previous;
+    else sessionStorage.setItem(key,session);
+  }catch{}
+  document.addEventListener('local-riichi-postgame-v1',event=>{
+    if(typeof event.detail!=='string' || event.detail.length>3000000)return;
+    let payload;
+    try{payload=JSON.parse(event.detail);}catch{return;}
+    for(const row of payload.rows||[]){
+      bindHand(row.hand,row.record);
+      if(row.record?.decision && chosen)row.record.decision.eventRule=chosen.rule;
+      cursor=row.hand && row.record?{key:row.hand.key,step:row.record.step,seat:row.hand.seat,players:row.hand.players,session}:null;
+      if(![3,4].includes(row.hand?.players) || !row.record?.move){round=null;steps.clear();continue;}
+      if(row.hand.key!==round?.key){steps.clear();}
+      round=row.hand;
+      const r=row.record;
+      steps.set(r.step,{step:r.step,move:r.move,markers:r.markers});
+      if(steps.size>256 || ['win','draw_end'].includes(r.move.type)){round=null;steps.clear();}
+      if(row.finish)finishHand(row.hand.key);
+    }
+    if(payload.settlement)finishHand(payload.settlement.handKey);
+    chrome.runtime.sendMessage({kind:'match-archive',session,payload}).catch(()=>{});
+  });
+  function history(s){
+    if(!round || !s || s.players!==round.players || s.seat!==round.seat || !steps.has(s.step) || !Number.isInteger(s.seat))return null;
+    const events=[...steps.values()].sort((a,b)=>a.step-b.step);
+    if(events[0]?.move.type!=='start' || events.at(-1).step!==s.step || events.some((e,i)=>i && e.step!==events[i-1].step+1))return null;
+    return {wind:round.wind,dealer:round.dealer,honba:round.honba,events};
+  }
+  return {history,selectRule,selection:()=>chosen?.rule||'',players:()=>lastHand?.players,
+    needsRule:()=>lastHand?.players===4 && openingMarkers>=3 && !chosen,
+    cursor:s=>s && cursor?.step===s.step && cursor.seat===s.seat && cursor.players===s.players?cursor:null};
+})();
+const currentHandHistory=coachJournal.history;

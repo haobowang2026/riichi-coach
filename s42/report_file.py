@@ -1,0 +1,65 @@
+"""Open the desktop's own finished archive or a complete imported four-player replay."""
+from pathlib import Path
+from html import escape
+import json
+import sys
+from review import review
+from review_inbox import report, event_rule
+from visible_state import read_model
+
+
+def cell(value):
+    return '<td>' + escape(str(value)) + '</td>'
+
+
+def table(headings, rows):
+    if not rows:
+        return '<p>没有可比较的记录。</p>'
+    header = ''.join('<th>' + escape(h) + '</th>' for h in headings)
+    body = ''.join('<tr>' + ''.join(cell(c) for c in row) + '</tr>' for row in rows)
+    return '<div class="scroll"><table><thead><tr>' + header + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+
+
+def render_archive(doc, dest):
+    net = read_model() if doc['players'] == 4 and any(not event_rule(r) for r in doc['rounds']) else None
+    result = report(doc, net)
+    seen = []
+    for rd in doc['rounds']:
+        label = '东南西北'[rd['wind']] + str(rd['dealer'] + 1) + '局 ' + str(rd['honba']) + '本场'
+        for e in rd['events']:
+            d = e.get('decision') or {}
+            sig = (d.get('display') or {}).get('last') or {}
+            if sig.get('action'):
+                engine = sig.get('reportedModel') or {'s42':'本机 S42','v1':'V1','rules':'本机规则','cloud':'云端'}.get(sig.get('source'),'')
+                seen.append((label, d.get('turn',''), sig['action'], engine, sig.get('elapsedMs','')))
+    diffs = [(r['round'],r['turn'],r['actual'],r['best']) for r in result['disagreements']]
+    place = '第 '+str(result['place'])+' 名' if result['place'] else '顺位未记录'
+    notes = ''.join('<li>第 '+str(r['round'])+' 小局 · '+escape(r['reason'])+'</li>' for r in result['omitted'])
+    page = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    page += '<title>雀魂赛后复盘</title><style>body{max-width:960px;margin:32px auto;padding:0 16px;background:#fafafa;color:#19332f;font:15px/1.65 system-ui,sans-serif}h1{font-size:25px}h2{font-size:19px}.scroll{overflow:auto}th,td{padding:6px 12px;text-align:left;border-bottom:1px solid #d4dedb}table{width:100%;border-collapse:collapse;background:white}</style>'
+    page += '<h1>雀魂赛后复盘</h1><p>'+place+' · '+str(result['hands'])+' 小局 · '+str(len(seen))+' 条当巡建议</p>'
+    page += '<h2>S42 与实际选择不同的决定</h2>'+table(['场面','巡目','实际选择','S42 首选'],diffs)
+    if notes: page += '<ul>'+notes+'</ul>'
+    page += '<h2>当时显示的提示</h2>'+table(['场面','巡目','建议','来源','耗时（毫秒）'],seen)
+    dest.write_text(page,encoding='utf8')
+
+
+def main():
+    src, dest, seat = sys.argv[1:]
+    src, dest = Path(src), Path(dest)
+    try:
+        doc=json.loads(src.read_text(encoding='utf-8-sig'))
+    except json.JSONDecodeError:
+        doc=None  # An MJAI file contains one JSON value per line.
+    if isinstance(doc,dict) and doc.get('format')=='riichi-coach-game-v1':
+        render_archive(doc,dest)
+    else:
+        if seat not in ('0','1','2','3'):
+            raise ValueError('完整牌谱需要选择起始座位。')
+        review(src,int(seat),dest)
+
+
+if __name__=='__main__':
+    try: main()
+    except (ValueError,OSError,KeyError,RuntimeError,IndexError) as err:
+        print(str(err),file=sys.stderr);sys.exit(1)

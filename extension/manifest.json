@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "雀魂手牌提示",
+  "description": "按自己的手牌和桌上公开信息，在本机比较进张、役种打点和攻守取舍。",
+  "version": "1.8.0",
+  "options_page": "plan.html",
+  "permissions": [
+    "downloads",
+    "nativeMessaging"
+  ],
+  "minimum_chrome_version": "111",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.maj-soul.com/*",
+        "https://*.majsoul.com/*",
+        "https://*.maj-soul.net/*",
+        "https://*.mahjongsoul.com/*",
+        "https://*.mahjongsoul.yo-star.com/*",
+        "https://mahjongsoul.game.yo-star.com/*"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "ISOLATED",
+      "js": [
+        "event-rules.js",
+        "archive-bridge.js",
+        "coach-panel.js",
+        "panel.js"
+      ]
+    },
+    {
+      "matches": [
+        "https://*.maj-soul.com/*",
+        "https://*.majsoul.com/*",
+        "https://*.maj-soul.net/*",
+        "https://*.mahjongsoul.com/*",
+        "https://*.mahjongsoul.yo-star.com/*",
+        "https://mahjongsoul.game.yo-star.com/*"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN",
+      "js": [
+        "feed.js"
+      ]
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxH5P1kNURUsbnIQIFZ86HIfz8YbVoPxKtxJ6vyZ7OTMvc3AHMiClXakT8SA28LO92ZuduC/9WW9SuVAPGx7ssBAEmCfwrnSMbaL+TLKJYQ8N+0fblZf7LOahd0PGsixYjnOdDTOnEkaEjZQGdYdwhqAsTX2qQChjYN3lTcPyrSHHsGfp8x5FEudZHvu5Wst1xGqG+oucoipF6fHlVH9EEDYspSN60pUe6yuf3mGZL8+ENuFfjjutYNx8TTvcHXohHtkd0aADC+6CzR/TZmqGV6ymmsVeOQWYdKX7uoDBq+TFP+fYV0K6z3yb4iR4XjtmA8cO0WXv19FueJVyH0IFrQIDAQAB"
+}

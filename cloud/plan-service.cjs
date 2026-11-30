@@ -1,0 +1,410 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const tile=/^(?:[0-9][mps]|[1-7]z)$/;
+const choice=/^(?:pass|kita|(?:discard|riichi) (?:[0-9][mps]|[1-7]z)(?: held)?|(?:ankan|kakan) (?:[0-9][mps]|[1-7]z)|(?:chi|pon) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) then (?:[0-9][mps]|[1-7]z)|daiminkan (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z))$/;
+const quickInstruction='Riichi, optimize first place and deal-in risk. Pick a legal ID using the supplied facts; answer with one integer.';
+function invalid(){throw Object.assign(Error('invalid board'),{code:'invalid_board'});}
+function integer(x,lo,hi){if(!Number.isInteger(x)||x<lo||x>hi)invalid();return x;}
+function list(x,max,fn){if(!Array.isArray(x)||x.length>max)invalid();return x.map(fn);}
+function oneTile(t){if(typeof t!=='string'||!tile.test(t))invalid();return t;}
+function cleanBoard(x){
+  const players=integer(x.players??x.scores?.length,3,4),seat=v=>integer(v,0,players-1);
+  const event=x.eventRule;
+  if(event!=null && (players!==4||!['eclipse','fever','chant'].includes(event)))invalid();
+  const perSeat=(rows,fn)=>{if(!Array.isArray(rows)||rows.length!==players)invalid();return rows.map(fn);};
+  const tableTile=t=>{oneTile(t);if(players===3 && /^[02-8]m$/.test(t))invalid();return t;};
+  const board={players,seat:seat(x.seat),seatWind:seat(x.seatWind),roundWind:integer(x.roundWind,0,3),handNo:integer(x.handNo,1,players),
+    honba:integer(x.honba,0,100),sticks:integer(x.sticks,0,100),remaining:integer(x.remaining,0,71),
+    scores:perSeat(x.scores,v=>integer(v,-1000000,1000000)),hand:list(x.hand,14,tableTile),doraIndicators:list(x.doraIndicators,5,tableTile),
+    rivers:perSeat(x.rivers,r=>list(r,40,tableTile)),melds:perSeat(x.melds,r=>list(r,4,g=>({tiles:list(g.tiles,4,tableTile),closed:g.closed===true}))),
+    riichi:list(x.riichi,players-1,seat),passedAfterRiichi:perSeat(x.passedAfterRiichi,r=>list(r,34,tableTile)),
+    furiten:x.furiten===true,offered:x.offered==null?null:tableTile(x.offered),fromSeat:x.fromSeat==null?null:seat(x.fromSeat),
+    drawn:x.drawn==null?null:tableTile(x.drawn),
+    efficiency:list(x.efficiency,14,r=>{
+      const row=[tableTile(r[0]),integer(r[1],-1,13),integer(r[2],0,136),integer(r[3],0,136)];
+      if(r.length>4)row.push(integer(r[4],event==='eclipse'?-5:0,event==='eclipse'?11:6),list(r[5],players-1,seat),r[6]===true);
+      return row;
+    }),
+    choices:list(x.choices,200,a=>{if(typeof a!=='string'||a.length>48||!choice.test(a))invalid();return a;})};
+  if(!board.hand.length||!board.choices.length||new Set(board.choices).size!==board.choices.length)invalid();
+  if(event)board.eventRule=event;
+  if(event==='chant'){
+    const row=r=>{
+      if(!Array.isArray(r)||r.length!==4)invalid();
+      const [source,n,held,drawn]=r.map((v,i)=>integer(v,0,i===0?2:40));
+      if(source===0 && (n||held||drawn) || source>0 && (!n||n>(source===1?held:drawn)))invalid();
+      return [source,n,held,drawn];
+    };
+    board.chantRows=perSeat(x.chantRows,row);
+    if(!Array.isArray(x.chantCutHan)||x.chantCutHan.length!==2)invalid();
+    board.chantCutHan=x.chantCutHan.map(n=>integer(n,0,24));
+    if(x.chantAfterClaim!=null && board.offered)board.chantAfterClaim=row(x.chantAfterClaim);
+  }
+  for(const a of board.choices.filter(a=>a.endsWith(' held'))){
+    if(event!=='chant'||a.split(' ')[1]!==board.drawn||board.hand.filter(t=>t===board.drawn).length<2||!board.choices.includes(a.slice(0,-5)))invalid();
+  }
+  if(players===3){
+    if(board.choices.some(a=>a.startsWith('chi ')||/[02-8]m/.test(a)))invalid();
+    if(x.kitaCounts!=null){
+      board.kitaCounts=perSeat(x.kitaCounts,v=>integer(v,0,4));
+      if(board.kitaCounts.reduce((a,b)=>a+b,0)+board.hand.filter(t=>t==='4z').length>4)invalid();
+    }
+  }
+  if(board.choices.includes('kita')){
+    if(players!==3||!board.hand.includes('4z'))invalid();
+    if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
+  }
+  const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  board.calls=list(x.calls||[],64,r=>{
+    if(typeof r[3]!=='boolean')invalid();
+    return [action(r[0]),integer(r[1],-1,13),integer(r[2],0,136),r[3],integer(r[4],0,8),integer(r[5],event==='eclipse'?-80:0,event==='eclipse'?180:100),r[6]===null?null:integer(r[6],0,r[2])];
+  });
+  board.waits=list(x.waits||[],100,r=>{
+    const row=[action(r[0]),integer(r[1],0,136),integer(r[2],0,1000000),integer(r[3],r[2],1000000)];
+    if(r.length>4)row.push(integer(r[4],row[2],row[3]),integer(r[5],0,row[1]));
+    return row;
+  });
+  if(x.value){
+    const v=x.value;
+    if(typeof v.id!=='string'||!/^(?:(?:half|flush|straight)-[mps]|(?:mixed|honor)-[1-7]|pairs|triplets|tanyao)$/.test(v.id))invalid();
+    const rows=list(v.rows,14,r=>[action(r[0]),integer(r[1],1,3),integer(r[2],1,136),
+      r[3]===null?null:integer(r[3],0,4),integer(r[4],0,136),integer(r[5],0,6),integer(r[6],-80,180)]);
+    if(rows.length<2||new Set(rows.map(r=>r[0])).size!==rows.length||rows[0][0]!==action(v.favor)||rows[0][3]===null)invalid();
+    board.value={id:v.id,favor:v.favor,rows};
+    if(v.forecast){
+      if(players!==4 || v.forecast.length!==2 || rows[0][1]!==1 || rows[1][1]!==1)invalid();
+      board.value.forecast=list(v.forecast,2,(r,i)=>{
+        if(r[0]!==rows[i][0])invalid();
+        return [r[0],integer(r[1],0,rows[i][2]),integer(r[2],0,r[1]),integer(r[3],0,1000000)];
+      });
+    }
+  }
+  return board;
+}
+const errors={
+  no_plan:'尚未授权这份 ChatGPT 套餐',local:'当前使用本机教练',busy:'正在处理上一巡',timeout:'云端超时',cancelled:'本巡已结束',
+  subscription_sharing_usage_limit_exceeded:'已达到套餐或本应用的用量限制',subscription_sharing_user_not_eligible:'此账号或工作区暂不支持套餐调用',
+  subscription_sharing_usage_unavailable:'暂时无法查询套餐用量',subscription_sharing_unsupported_capability:'此模型暂不支持这项请求',
+  subscription_sharing_route_not_supported:'当前授权不能访问此推理路径',subscription_sharing_invalid_user:'请重新登录 ChatGPT',
+  reauth_required:'请重新登录 ChatGPT',scope_not_granted:'需要授权使用套餐',access_denied:'你已取消本次授权',
+  network_error:'暂时连不上 OpenAI',catalog_timeout:'账号模型目录连接超时',effort_unavailable:'本次快答参数未被接受，下巡使用模型默认设置',model_unavailable:'所选模型当前不可用',invalid_choice:'云端没有返回可用动作',invalid_board:'桌况资料不完整',
+  socket_interrupted:'云端连接中断',stream_interrupted:'云端回复中断',invalid_stream:'云端回复不完整',revocation_failed:'已断开本机连接，请在 ChatGPT 设置核对授权'};
+function problem(e){
+  const k=typeof e?.code==='string' && /^[a-z0-9_-]{1,74}$/i.test(e.code)?e.code:'request_failed';
+  const stage=['session','catalog','inference','validation'].includes(e?.stage)?e.stage:null;
+  return {code:k,message:errors[k]||'云端当前不可用（'+k+'）',...(stage?{stage}:{}),
+    ...(Number.isInteger(e?.status)?{status:e.status}:{}),...(/^[a-zA-Z0-9_.]{1,50}$/.test(e?.param||'')?{param:e.param}:{})};
+}
+function failure(code){return Object.assign(Error(code),{code});}
+// Compact consecutive suit runs in rivers without rearranging the chronology.
+function packTiles(tiles){
+  let out='',suit='';
+  for(const t of tiles){if(t[1]!==suit){out+=suit;suit=t[1];}out+=t[0];}
+  return out+suit;
+}
+function describeCall(row,wait){
+  const [,distance,outs,closed,fixed,dora,live]=row;
+  const facts=[closed?'closed':'open',distance===0?'tenpai':distance+' shanten'];
+  if(distance>0)facts.push(outs+' improving copies');
+  if(fixed)facts.push(fixed+' fixed yakuhai han');
+  facts.push(dora+' dora');
+  if(live!=null)facts.push(live+' improving copies reach live yaku-ron tenpai');
+  if(wait)facts.push(wait[1]+' live ron copies at '+(wait[2]===wait[3]?wait[2]:wait[2]+'-'+wait[3])+' points');
+  if(wait?.length>=6)facts.push(wait[5]+' of those reach mangan');
+  return facts.join(', ');
+}
+function describeDiscards(rows,moves){
+  const byShanten={},cutsDora={},safeAgainst={},furiten=[];
+  for(const [tile,distance,outs,,dora,safe,ownFuriten] of rows){
+    for(const label of ['discard '+tile,'discard '+tile+' held']){
+      const id=moves.get(label);
+      if(!id)continue;
+      (byShanten[distance]??=[]).push([id,outs]);
+      if(dora)cutsDora[id]=dora;
+      for(const seat of safe||[])(safeAgainst[seat]??=[]).push(id);
+      if(ownFuriten)furiten.push(id);
+    }
+  }
+  const nearest=Math.min(...Object.keys(byShanten).map(Number));
+  if(!Number.isFinite(nearest))return {};
+  for(const group of Object.values(byShanten))group.sort((a,b)=>b[1]-a[1]);
+  const best=byShanten[nearest][0][1],ids=byShanten[nearest].filter(r=>r[1]===best).map(r=>r[0]);
+  return {quickRead:'Nearest is '+nearest+' shanten; IDs '+ids.join('/')+' have the widest improvement at that distance ('+best+' unseen copies).',
+    shapeByShanten:byShanten,...(Object.keys(cutsDora).length?{doraLost:cutsDora}:{}),
+    ...(Object.keys(safeAgainst).length?{genbutsuByOpponent:safeAgainst}:{}),...(furiten.length?{furitenAfter:furiten}:{})};
+}
+function modelInput(board){
+  const callFamilies=new Set(board.calls.map(r=>r[0].split(' then ')[0]));
+  const measured=new Set([...board.calls,...board.waits,...(board.value?.rows||[])].map(r=>r[0]));
+  const actions=[];
+  for(const action of board.choices){
+    // The current game button commits only the meld and its used tiles.
+    // Keep every distinct meld/red choice, with its evaluated discard line.
+    // The actual post-meld discard is decided afresh when the game offers it.
+    const family=action.split(' then ')[0];
+    if(family!==action && callFamilies.has(family) && !measured.has(action))continue;
+    actions.push(action);
+  }
+  const passIndex=actions.indexOf('pass');
+  if(board.offered && passIndex>0){actions.splice(passIndex,1);actions.unshift('pass');}
+  const moves=new Map(actions.map((a,i)=>[a,i+1]));
+  const choices=Object.fromEntries(actions.map((a,i)=>[i+1,a]));
+  const mine=board.scores[board.seat],gap=Math.max(...board.scores)-mine;
+  const hand=board.hand.slice().sort((a,b)=>a[1].localeCompare(b[1]) || (Number(a[0])||5)-(Number(b[0])||5));
+  const packet={round:'ESWN'[board.roundWind]+board.handNo,seat:board.seat,wind:'ESWN'[board.seatWind],
+    scores:board.scores,behindFirst:gap,left:board.remaining,hand:packTiles(hand),
+    doraIndicators:packTiles(board.doraIndicators),rivers:board.rivers.map(packTiles),choices};
+  if(board.eventRule)packet.eventRule=board.eventRule;
+  if(board.eventRule==='chant'){
+    packet.chantRows=board.chantRows;packet.bonusAfterHandOrDrawCut=board.chantCutHan;
+    if(board.chantAfterClaim)packet.offeringSeatRowIfCalled=board.chantAfterClaim;
+  }
+  if(board.players===3){
+    packet.players=3;
+    if(board.kitaCounts)packet.extractedNorthBySeat=board.kitaCounts;
+    if(board.afterKita)packet.beforeReplacement={shanten:board.afterKita[0],unseenImprovingCopies:board.afterKita[1]};
+  }
+  if(board.honba||board.sticks)packet.honba_sticks=[board.honba,board.sticks];
+  const melds=board.melds.flatMap((sets,seat)=>sets.map(g=>[seat,(g.closed?'closed ':'open ')+packTiles(g.tiles)]));
+  if(melds.length)packet.melds=melds;
+  if(board.riichi.length){packet.riichi=board.riichi;packet.additionalGenbutsu=board.riichi.map(i=>[i,packTiles(board.passedAfterRiichi[i])]);}
+  if(board.furiten)packet.furiten=true;
+  if(board.offered)packet.offer=[board.offered,board.fromSeat];
+  if(board.drawn)packet.drawn=board.drawn;
+  if(board.value){
+    const v=board.value,[kind,suit]=v.id.split('-');
+    const route={half:'half flush',flush:'full flush',straight:'straight 123/456/789',mixed:'mixed triple sequence',pairs:'seven pairs',triplets:'all triplets',tanyao:'all simples',honor:'value honor set'}[kind];
+    packet.valueRoute={target:[route,suit].filter(Boolean).join(' '),favor:moves.get(v.favor),
+      rows:v.rows.map(([a,...stats])=>[moves.get(a),...stats])};
+    if(v.forecast)packet.valueRoute.nextDraw=v.forecast.map(([a,...stats])=>[moves.get(a),...stats]);
+  }
+  if(board.efficiency.length)Object.assign(packet,describeDiscards(board.efficiency,moves));
+  if(board.riichi.length>=2 && packet.shapeByShanten?.[0] && packet.genbutsuByOpponent){
+    packet.pushFold={dealer:(board.seat-board.seatWind+board.players)%board.players,honbaOnRon:300*board.honba,tableSticksPoints:1000*board.sticks};
+  }
+  const waitByAction=new Map(board.waits.map(row=>[row[0],row]));
+  if(board.calls.length)packet.calls=Object.fromEntries(board.calls.map(row=>[moves.get(row[0]),describeCall(row,waitByAction.get(row[0]))]));
+  const pass=board.calls.find(r=>r[0]==='pass'&&r[3]);
+  if(pass){
+    const dead=board.calls.filter(r=>!r[3]&&r[1]===1&&r[1]>=pass[1]&&r[6]===0);
+    if(dead.length)packet.yakuCheck='Moves '+dead.map(r=>moves.get(r[0])).join(',')+' open the hand with zero direct draws to ordinary yaku-ron tenpai. Pass retains riichi at equal or better shanten.';
+  }
+  const extraWaits=board.waits.filter(w=>!board.calls.some(r=>r[0]===w[0]));
+  if(extraWaits.length)packet.waits=extraWaits.map(([a,...values])=>[moves.get(a),...values]);
+  const noRon=extraWaits.filter(r=>r[1]===0).map(r=>moves.get(r[0]));
+  if(noRon.length)packet.ronCheck='IDs '+noRon.join('/')+' are tenpai with no live ordinary ron; compare tsumo or reshaping.';
+  return packet;
+}
+function instructionsFor(packet){
+  const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
+  if(packet.eventRule==='eclipse')parts.push('Dora Eclipse: 3 initial indicators, cap 5. Each ordinary successor dora +2, each tile identical to an indicator -1, red +1. Stack across indicators. doraLost is signed net value. Ura unknown (may help or hurt). Ordinary wins need yaku, at least 1 effective han; natural yakuman unaffected. Ron estimates already include visible modifiers.');
+  if(packet.eventRule==='fever')parts.push('Dora Fever: three initial dora indicators, maximum five. Count each successor once per marker, red separately. Dora needs a yaku. Compare larger payouts for all players; unknown ura excluded from estimates.');
+  if(packet.eventRule==='chant')parts.push('Chanting: each seat row is [last cut (0 none,1 held,2 drawn), run, longest held, longest drawn] in its remaining river. Each category adds 1/2/3/5/12 han at held 3/6/9/12/18 or drawn 3/5/7/9/12. A claimed discard leaves that river. bonusAfterHandOrDrawCut gives our two projected totals. Discarding the drawn face uses the drawn copy unless marked held. Same shape and safety, different bonus. Ron estimates include that choice. Balance bonus against speed, yaku and opponents.');
+  if(packet.players===3)parts.push('Sanma: three seats, no chi or 2m-8m; 1m/9m indicate each other. Kita extracts North for a replacement draw and bonus dora, keeps the hand closed and does not provide a yaku. Standard ranked tsumo pays from two opponents. Use the offered menu.');
+  if(packet.shapeByShanten)parts.push('Use the computed tradeoffs: shapeByShanten groups [move ID, unseen outs] best first at each distance. Compare speed, hand value and defense without recounting the tiles.');
+  if(packet.valueRoute)parts.push('valueRoute rows: ID, overall shanten, unseen improving copies, target shanten (null means outside search or blocked), target improving copies, yaku han if achieved, compatible visible bonus. Prefer favor when safety and speed are close, especially behind first. Avoid breaking the suit or pairs just for a marginal gain in outs. Check bonus sacrificed, existing faster value and defense; route points are conditional.');
+  if(packet.valueRoute?.nextDraw)parts.push('nextDraw: ID, next-draw copies reaching live ron tenpai, subset with any mangan ron wait, copy-weighted ordinary ron value on the best live payout line. Assumes ordinary draws, current indicators, and riichi if eligible.');
+  if(packet.waits)parts.push('waits: ID, live ron copies, min and max ron before honba/sticks, then optional copy-weighted mean and number paying at least mangan. Weigh the live payout distribution and points needed for position.');
+  if(packet.pushFold)parts.push('Multiple riichi: weigh live ron outs, payouts and the pot against a safer cut and its shanten cost. Genbutsu protects only against its listed opponent.');
+  return parts.join(' ');
+}
+
+class PlanService{
+  constructor(client,folder){
+    this.transportScope=new AbortController();this.nextTransportCheck=0;
+    this.client=client;this.folder=folder;this.file=path.join(folder,'coach-preferences.json');
+    this.catalogFile=path.join(folder,'available-models.json');
+    this.onlineCheck=null;
+    try{this.catalog=JSON.parse(fs.readFileSync(this.catalogFile,'utf8'));}catch{this.catalog=null;}
+    this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.defaultEffort=new Set();this.jobs=new Map();this.cache=new Map();this.block=null;this.lastReply=null;this.epoch=0;
+  }
+  prefs(){
+    try{return JSON.parse(fs.readFileSync(this.file,'utf8'));}catch(e){if(e.code==='ENOENT')return {enabled:false,model:''};throw e;}
+  }
+  save(patch){
+    const next={...this.prefs(),...patch};
+    fs.mkdirSync(this.folder,{recursive:true,mode:0o700});const tmp=this.file+'.'+crypto.randomUUID()+'.tmp';
+    try{fs.writeFileSync(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});fs.renameSync(tmp,this.file);}
+    finally{fs.rmSync(tmp,{force:true});}
+    return next;
+  }
+  invalidate(){
+    this.transportScope.abort();this.transportScope=new AbortController();this.nextTransportCheck=0;
+    this.onlineCheck=null;this.client.closeResponses?.();
+    this.epoch++;this.block=null;this.lastReply=null;this.catalog=null;this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.cache.clear();
+    for(const job of this.jobs.values())job.controller.abort();
+    this.jobs.clear();
+  }
+  async models(session,signal,fresh=false,preconnect=false){
+    if(!session.sharing)return [];
+    const cached=this.catalog,now=Date.now();
+    if(!preconnect && cached?.id===session.profileId && Array.isArray(cached.rows) && cached.rows.length &&
+       now>=cached.at && now-cached.at<(fresh?300000:86400000))return cached.rows;
+    const id=session.profileId,epoch=this.epoch;
+    if(this.catalogLoad?.id!==id){
+      const load={id},catalogTimer=AbortSignal.timeout(20000);
+      load.promise=this.client.listModels({signal:catalogTimer}).then(rows=>{
+        if(epoch===this.epoch){
+          this.catalog={id,rows,at:Date.now()};
+          this.onlineCheck={id,at:this.catalog.at};
+          const tmp=this.catalogFile+'.'+crypto.randomUUID()+'.tmp';
+          try{
+            fs.mkdirSync(this.folder,{recursive:true,mode:0o700});
+            fs.writeFileSync(tmp,JSON.stringify(this.catalog),{mode:0o600,flag:'wx'});fs.renameSync(tmp,this.catalogFile);
+          }catch{/* The live catalog is still valid when the optional cache is unwritable. */}
+          finally{fs.rmSync(tmp,{force:true});}
+        }
+        return rows;
+      }).catch(e=>{
+        const error=catalogTimer.aborted?failure('catalog_timeout'):e;error.stage='catalog';throw error;
+      }).finally(()=>{if(this.catalogLoad===load)this.catalogLoad=null;});
+      this.catalogLoad=load;
+    }
+    const shared=this.catalogLoad.promise;
+    if(!signal)return shared;
+    if(signal.aborted)throw failure('timeout');
+    return new Promise((resolve,reject)=>{
+      const abort=()=>reject(failure('timeout'));signal.addEventListener('abort',abort,{once:true});
+      shared.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+    });
+  }
+  warmTransport(){
+    if(!this.client.warmResponses)return;
+    const signal=AbortSignal.any([this.transportScope.signal,AbortSignal.timeout(13000)]);
+    void this.client.warmResponses({signal}).catch(()=>{});
+  }
+  async status(detail=false,verifyNetwork=false){
+    const pref=this.prefs(),s=await this.client.getSession();
+    const own=pref.profile===s.profileId;
+    const out={enabled:pref.enabled===true,sharing:s.sharing===true&&own,status:s.status,model:own?pref.model||'':'',welcome:!!pref.welcome,
+      ...(this.block&&this.block.until>Date.now()?{error:this.block.error}:{}),...(s.error?{error:problem(s.error)}:{})};
+    if(out.enabled && out.sharing && this.client.responsesReady && !this.client.responsesReady() && Date.now()>=this.nextTransportCheck){
+      this.nextTransportCheck=Date.now()+10000;this.warmTransport();
+    }
+    if(detail){
+      out.account=s.identity?.name||s.profileLabel||'';
+      if(s.sharing){try{out.models=await this.models(s,undefined,true,verifyNetwork);}catch(e){out.error=problem(e);}}
+      if(this.lastReply?.profile===s.profileId && this.lastReply){
+        const {profile,...publicReceipt}=this.lastReply;out.lastReply=publicReceipt;
+      }
+    }else if(out.enabled && out.sharing && (!this.warmStarted || !this.catalog || this.catalog.id!==s.profileId || Date.now()-this.catalog.at>=300000) && Date.now()>=this.nextWarmAt){
+      // Fetch the account catalog in the lobby and between turns. A live
+      // decision can join the same request instead of opening a second one.
+      const cold=!this.warmStarted;this.warmStarted=true;this.nextWarmAt=Date.now()+30000;
+      // The lobby can establish TLS without a paid inference. A game may
+      // still use the disk catalog immediately if the network is slow.
+      void this.models(s,undefined,true,cold).catch(()=>{});
+    }
+    out.transportReady=out.sharing && this.client.responsesReady?.()===true;
+    out.networkVerified=out.sharing && !!this.onlineCheck && this.onlineCheck.id===s.profileId && Date.now()-this.onlineCheck.at<60000;
+    return out;
+  }
+  async signIn(){
+    const before=await this.client.getSession();
+    const s=await this.client.signIn({reconsent:before.status==='connected' && !before.sharing});
+    this.invalidate();
+    if(s.sharing){
+      this.save({enabled:true,model:this.prefs().profile===s.profileId?this.prefs().model:'',profile:s.profileId});
+    }
+    return this.status(true);
+  }
+  async configure(cmd){
+    if(cmd.action==='local'){this.invalidate();this.save({enabled:false});return this.status(true);}
+    if(cmd.action==='welcome'){this.save({welcome:true});return this.status(true);}
+    if(cmd.action==='disconnect'){
+      this.invalidate();this.save({enabled:false,model:''});await this.client.disconnect();return this.status();
+    }
+    if(cmd.action!=='enable')throw failure('invalid_request');
+    const s=await this.client.getSession();if(!s.sharing)throw failure('no_plan');
+    this.catalog=null;const models=await this.models(s);
+    if(!models.some(m=>m.slug===cmd.model))throw failure('model_unavailable');
+    this.invalidate();this.catalog={id:s.profileId,rows:models,at:Date.now()};
+    this.save({enabled:true,model:cmd.model,profile:s.profileId});return this.status(true);
+  }
+  consume(job,signal){
+    job.consumers++;
+    return new Promise((resolve,reject)=>{
+      let completed=false;
+      const finish=(fn,value)=>{
+        if(completed)return;completed=true;signal?.removeEventListener('abort',cancel);job.consumers--;fn(value);
+      };
+      const cancel=()=>{
+        finish(reject,failure('cancelled'));
+        if(!job.consumers && !job.settled){
+          job.controller.abort('superseded');
+          if(this.jobs.get(job.hash)===job)this.jobs.delete(job.hash);
+        }
+      };
+      job.promise.then(v=>finish(resolve,v),e=>finish(reject,e));
+      if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
+    });
+  }
+  async choose(raw,expiresAt,trialModel=null,signal,trialTier=null){
+    if(signal?.aborted)throw failure('cancelled');
+    if(!Number.isFinite(expiresAt))throw failure('timeout');
+    const stopAt=Math.min(expiresAt,Date.now()+7000),left=()=>stopAt-Date.now();
+    const board=cleanBoard(raw);const pref=this.prefs();
+    if(!pref.enabled)throw failure('local');
+    if(this.block && Date.now()<this.block.until)throw failure(this.block.error.code);
+    const session=await this.client.getSession();if(!session.sharing||session.profileId!==pref.profile)throw failure('no_plan');
+    if(signal?.aborted)throw failure('cancelled');
+    if(!Number.isFinite(left()) || left()<150)throw failure('timeout');
+    const wanted=trialModel||pref.model;
+    const tier=trialTier||'standard';
+    const hash=crypto.createHash('sha256').update(JSON.stringify([session.profileId,wanted,tier,board])).digest('hex');
+    for(const [k,entry] of this.cache)if(Date.now()>entry.until)this.cache.delete(k);
+    if(this.cache.has(hash)){const entry=this.cache.get(hash);if(entry.error)throw failure(entry.error.code);return entry.value;}
+    if(this.jobs.has(hash))return this.consume(this.jobs.get(hash),signal);
+    if(this.jobs.size>=2)throw failure('busy');
+    const controller=new AbortController(),epoch=this.epoch,start=performance.now();
+    const timer=setTimeout(()=>controller.abort('expired'),Math.max(1,left()));
+    const job={hash,controller,consumers:0,settled:false,promise:null};
+    this.jobs.set(hash,job);
+    job.promise=(async()=>{
+      let stage='catalog',attemptedFastModel=null,requestedModel=wanted||null;
+      try{
+        const rows=await this.models(session,controller.signal);
+        const model=wanted?rows.find(m=>m.slug===wanted):rows.find(m=>m.slug==='gpt-6.2-sol')||rows[0];
+        if(!model)throw failure('model_unavailable');
+        requestedModel=model.slug;
+        if(controller.signal.aborted||epoch!==this.epoch||left()<150)throw failure('timeout');
+        stage='inference';
+        if(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug) && !this.defaultEffort.has(model.slug))attemptedFastModel=model.slug;
+        const packet=modelInput(board);
+        const result=await this.client.streamResponse({model:model.slug,instructions:instructionsFor(packet),input:JSON.stringify(packet),signal:controller.signal,
+          ...(['fast','priority'].includes(tier)?{serviceTier:tier}:{}),
+          ...(attemptedFastModel?{reasoningEffort:'low'}:{})});
+        if(controller.signal.aborted || epoch!==this.epoch || left()<=0)throw failure('timeout');
+        stage='validation';
+        const raw=result.text.trim();
+        const action=/^[1-9]\d{0,2}$/.test(raw)?packet.choices[raw]:raw;
+        if(!Object.values(packet.choices).includes(action))throw failure('invalid_choice');
+        const reported=typeof result.reportedModel==='string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(result.reportedModel)?result.reportedModel:null;
+        const reportedTier=['default','standard','fast','priority','ultrafast','flex'].includes(result.reportedTier)?result.reportedTier:null;
+        const value={action,model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,
+          ms:Math.round(performance.now()-start),...(result.timing?{timing:result.timing}:{})};
+        this.lastReply={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,ms:value.ms,at:Date.now()};
+        this.onlineCheck={id:session.profileId,at:this.lastReply.at};
+        this.cache.set(hash,{value,until:Date.now()+120000});return value;
+      }catch(e){
+        if(controller.signal.aborted)e=failure(controller.signal.reason==='expired' && epoch===this.epoch?'timeout':'cancelled');
+        if(controller.signal.aborted && epoch===this.epoch && this.prefs().enabled)this.warmTransport();
+        if(attemptedFastModel && /^reasoning(?:\.effort)?$/.test(e.param||'') && [400,422].includes(e.status)){
+          this.defaultEffort.add(attemptedFastModel);e=failure('effort_unavailable');
+        }
+        e.stage=stage;
+        const error=problem(e);
+        if(epoch===this.epoch && error.code!=='cancelled'){
+          this.lastReply={profile:session.profileId,requestedModel,reportedModel:null,ms:Math.round(performance.now()-start),at:Date.now(),error};
+          this.cache.set(hash,{error,until:Date.now()+30000});
+          const hard=['subscription_sharing_usage_limit_exceeded','subscription_sharing_user_not_eligible','subscription_sharing_unsupported_capability','subscription_sharing_route_not_supported','reauth_required','model_unavailable'].includes(error.code);
+          if(hard || ['network_error','subscription_sharing_usage_unavailable','stream_interrupted'].includes(error.code))
+            this.block={error,until:hard?Infinity:Date.now()+12000};
+        }
+        throw e;
+      }finally{clearTimeout(timer);job.settled=true;if(this.jobs.get(hash)===job)this.jobs.delete(hash);}
+    })();
+    return this.consume(job,signal);
+  }
+}
+module.exports={PlanService,problem,cleanBoard,modelInput};
