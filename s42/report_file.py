@@ -9,6 +9,8 @@ from review import review, tile as tile_name
 from review_inbox import report, event_rule
 from visible_state import read_model
 
+EFFORT = {'none':'关闭','minimal':'极低','low':'低','medium':'中','high':'高','xhigh':'超高','max':'最大','ultra':'极致'}
+
 
 def cell(value):
     return '<td>' + escape(str(value)) + '</td>'
@@ -63,12 +65,17 @@ def render_archive(doc, dest):
                 prior = sig.get('prior')
                 if sig.get('source')=='cloud' and sig.get('reason')=='ahead_plan':
                     engine += ' · 回合前定牌'
-                    if isinstance(prior,dict) and prior.get('effort')=='high': engine += '（高思考）'
+                    if not sig.get('reportedEffort') and isinstance(prior,dict) and prior.get('effort') in EFFORT:
+                        engine += '（'+EFFORT[prior['effort']]+'档）'
                 elif isinstance(prior,dict) and isinstance(prior.get('action'),str):
                     origin = str(prior.get('model') or '本机')
-                    if prior.get('effort') == 'high': origin += ' 高思考'
+                    if prior.get('effort') in EFFORT: origin += ' '+EFFORT[prior['effort']]+'档'
                     plan_label = '方案' if prior.get('covered') else '方向下的本机预案' if prior.get('model') else '预案'
                     engine += '（回合前' + origin + plan_label + ' ' + action_name(prior['action']) + '）'
+                if sig.get('source')=='cloud':
+                    requested,served=sig.get('requestedEffort'),sig.get('reportedEffort')
+                    if served in EFFORT: engine += ' · 回执'+EFFORT[served]+'档'
+                    if requested in EFFORT and requested!=served: engine += ' · 请求'+EFFORT[requested]+'档'
                 seen.append((label, d.get('turn',''), action_name(sig['action']), engine, sig.get('elapsedMs','')))
     diffs = [(r['round'],r['turn'],r['actual'],r['best']) for r in result['disagreements']]
     place = '第 '+str(result['place'])+' 名' if result['place'] else '顺位未记录'

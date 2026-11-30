@@ -9,8 +9,10 @@ let planGeneration=0,planStatusAt=0,profileLookup=null;
 function setPlanStatus(state,notify=false){
   if(!state)return;
   const old=planPipe.state;
-  const changed=!old || !!old.enabled!==!!state.enabled || !!old.sharing!==!!state.sharing || old.model!==state.model || !!old.anticipate!==!!state.anticipate;
-  planPipe.state={enabled:!!state.enabled,sharing:!!state.sharing,anticipate:state.anticipate===true,status:state.status,model:state.model||'',error:state.error||null,
+  const reasoning=state.reasoning||coachReasoning.preferences({slug:state.model});
+  const changed=!old || !!old.enabled!==!!state.enabled || !!old.sharing!==!!state.sharing || old.model!==state.model || !!old.anticipate!==!!state.anticipate||
+    old.reasoning?.turn!==reasoning.turn||old.reasoning?.ahead!==reasoning.ahead||old.reasoning?.useBank!==reasoning.useBank;
+  planPipe.state={enabled:!!state.enabled,sharing:!!state.sharing,anticipate:state.anticipate===true,reasoning,status:state.status,model:state.model||'',error:state.error||null,
     transportReady:state.transportReady===true,networkVerified:state.networkVerified===true};
   planStatusAt=Date.now();
   if(changed||notify){
@@ -230,8 +232,12 @@ function cloudTicket(s,items,options,history,start,owner,defer=false){
   // Do not spend plan usage for automatic wins, idle/hidden windows or a
   // forced action. A real foreground decision gets at most one request.
   const age=performance.now()-start;
-  const now=Date.now(),ms=Math.min(7000,Math.max(0,(s.planWaitMs||0)-age));
-  const expiresAt=Math.min(now+ms,Number.isFinite(s.planExpiresAt)?s.planExpiresAt:Infinity);
+  const now=Date.now(),policy=planPipe.state.reasoning||coachReasoning.preferences({slug:planPipe.state.model});
+  const cap=coachReasoning.entry(policy.turn).turn;
+  const clock=s.offerClock&&Number.isFinite(s.offerClock.start)&&s.offerClock.start<=now+1000?
+    coachReasoning.window(s.offerClock,policy,now):null;
+  const expiresAt=clock?Math.min(now+cap,clock.stop-60):
+    Math.min(now+Math.min(cap,Math.max(0,(s.planWaitMs||0)-age)),Number.isFinite(s.planExpiresAt)?s.planExpiresAt:Infinity);
   if(expiresAt-now<350)return {cloudNote:'操作时间较短，已用本机建议'};
   const menu=cloudMenu(s,items,options);
   if(menu.size<2)return {};
@@ -239,7 +245,7 @@ function cloudTicket(s,items,options,history,start,owner,defer=false){
   const t={id:crypto.randomUUID(),owner,generation:planGeneration,s,items,options,menu,start,history,expiresAt};
   planTickets.set(t.id,t);
   if(s.cloudForeground===true&&!defer)queueMicrotask(()=>startCloud(t));
-  return {cloudTicket:t.id,cloudWaitMs:Math.max(0,expiresAt-Date.now())};
+  return {cloudTicket:t.id,cloudWaitMs:Math.max(0,expiresAt-Date.now()),decisionBy:clock?.stop??expiresAt,reasoning:policy};
 }
 function fromCloudPlan(s,items,options,menu,prior,start,owner,history){
   if(!prior?.exact||!prior.covered||!prior.receipt?.reported||!planPipe.state?.sharing||!planPipe.state.anticipate)return null;
@@ -372,7 +378,8 @@ async function planSettings(msg){
   if(msg.action==='login'){command={kind:'plan-login'};budget=610000;}
   else if(msg.action==='cancel')command={kind:'plan-cancel'};
   else if(msg.action==='anticipate'&&typeof msg.enabled==='boolean')command={kind:'plan-configure',action:'anticipate',enabled:msg.enabled};
-  else if(['local','welcome','enable','disconnect'].includes(msg.action))command={kind:'plan-configure',action:msg.action,model:msg.model};
+  else if(msg.action==='enable')command={kind:'plan-configure',action:'enable',model:msg.model,reasoning:msg.reasoning,anticipate:msg.anticipate};
+  else if(['local','welcome','disconnect'].includes(msg.action))command={kind:'plan-configure',action:msg.action};
   else return {error:{message:'未知设置'}};
   const m=await planPipe.rpc(command,budget);
   if(m?.data){setPlanStatus(m.data,true);return m.data;}

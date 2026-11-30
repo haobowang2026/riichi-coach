@@ -6,6 +6,7 @@
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
   let lastChoice=null, lastRound=null, reviewText='',aheadId=null;
   let lastOffer=null,rearmCloud=null;
+  let currentReasoning=coachReasoning.preferences({slug:'gpt-6.2-astra'});
   let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect,ruleInputs,manualRule=null;
   const recent=[];
   function attach() {
@@ -95,12 +96,8 @@
   // Local clock estimates bound computation. Only a new table state ends
   // the current display, including during bank time or a delayed table update.
   function stillCurrent(token){return token===version;}
-  function decisionWindow(m){
-    const split=Number.isFinite(m.baseMs) && m.baseMs>0 && Number.isFinite(m.bankMs) && m.bankMs>=0 &&
-      m.baseMs+m.bankMs===m.budget;
-    const start=Number.isFinite(m.start)?m.start:performance.now(),baseEnd=split?start+m.baseMs:null,tableEnd=m.budget>0?start+m.budget:Infinity;
-    const target=start+3500,stop=Math.min(target,baseEnd===null?Infinity:baseEnd-1200,tableEnd-2350);
-    return {start,baseEnd,tableEnd,stop,short:stop<target};
+  function decisionWindow(m,policy=currentReasoning){
+    return coachReasoning.window(m,policy,performance.now());
   }
   function refreshClock(){
     clearTimeout(clockTimer);
@@ -156,7 +153,8 @@
   function displayAhead(p){
     if(!p||p.id!==aheadId||tableStatus!=='等待自己的出牌回合'||p.round!==latestHandKey)return;
     const styles={balance:'攻守均衡',speed:'优先速度',value:'优先打点',defend:'优先防守'};
-    const source=p.model?'云端预案 · '+p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（已确认 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
+    const effort=coachReasoning.receipt(p.requestedEffort,p.effort);
+    const source=p.model?'云端预案 · '+p.model+(effort?' '+effort:'')+' · '+styles[p.style]+'（已确认 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
     render('等待自己的出牌回合','',[p.count?'本机已推演 '+p.count+' 种情况':'正在推演下一巡',source].filter(Boolean).join(' · '));
     if(p.examples.length){
       detail.classList.add('branches');
@@ -243,7 +241,7 @@
     // A repeated sync of the same observed offer keeps its original timer
     // and its already running inference. Changed facts always start afresh.
     if(key&&lastOffer?.key===key){
-      const t=decisionWindow(m),old=lastOffer.timing;
+      const t=decisionWindow(m,lastOffer.reasoning),old=lastOffer.timing;
       old.stop=Math.min(old.stop,t.stop);old.tableEnd=Math.min(old.tableEnd,t.tableEnd);old.short||=t.short;
       if(t.baseEnd!==null)old.baseEnd=Math.min(old.baseEnd??Infinity,t.baseEnd);
       if(key===decisionKey&&stillCurrent(version)){
@@ -251,7 +249,7 @@
         refreshClock();rearmCloud?.();if(!document.hidden&&onVisibleCloud)void onVisibleCloud();return;
       }
     }else if(key){
-      lastOffer={key,handKey:cursor?.key,step:m.state.step,timing:decisionWindow(m),received:m.receivedAt??m.start,final:null};
+      lastOffer={key,handKey:cursor?.key,step:m.state.step,timing:decisionWindow(m),reasoning:currentReasoning,received:m.receivedAt??m.start,final:null};
     }else if(m.status==='本局结束'||m.state&&(m.state.played||lastOffer?.handKey!==latestHandKey||m.state.step>lastOffer?.step)){
       lastOffer=null;
     }
@@ -312,7 +310,7 @@
       const finalLabel=result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
         result?.s42Reason==='clear_discard'?'本机 S42 · 牌效一致':'';
       const ahead=cloud&&result.cloudReceipt.aheadStep!=null;
-      const indicator=a?['已定牌',hint,finalLabel||result?.engine,ahead&&result.cloudReceipt.effort==='high'?'高思考':'',
+      const indicator=a?['已定牌',hint,finalLabel||result?.engine,cloud?coachReasoning.receipt(result.cloudReceipt.requestedEffort,result.cloudReceipt.effort):'',
         result?.cloudReview?'已比较云端建议':'',cloud?(ahead?'本巡显示 '+elapsed+' ms':(elapsed/1000).toFixed(2)+' 秒'):''].filter(Boolean).join(' · '):hint;
       const defending=result?.s42Reason==='protect_lead';
       const badge=indicator;
@@ -378,15 +376,20 @@
         ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
         source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
+        requestedEffort:receipt?.requestedEffort,reportedEffort:receipt?.effort,
         elapsedMs:elapsed}};
       recordVisible();
     }
     try{
       if(memo.final){const f=memo.final;displayChoice(f.result,f.hint,f.phase,f.reason);return;}
       const remaining=Math.max(0,timing.stop-performance.now()-60);
+      const total=Number.isFinite(timing.tableEnd)?Math.max(0,Math.round(timing.tableEnd-timing.start)):0;
+      const base=timing.baseEnd===null?null:Math.max(0,Math.round(timing.baseEnd-timing.start));
+      const offerClock={start:Date.now()-(performance.now()-timing.start),budget:total,
+        ...(base!==null&&base<=total?{baseMs:base,bankMs:total-base}:{})};
       const result=await chrome.runtime.sendMessage({...m.state,kind:special?m.status:m.state.kind,
         history,aheadRound:latestHandKey,modelWaitMs:Math.min(200,Math.max(0,timing.tableEnd-performance.now()-350)),
-        planWaitMs:remaining,planExpiresAt:Date.now()+remaining,cloudForeground:!document.hidden});
+        offerClock,planWaitMs:remaining,planExpiresAt:Date.now()+remaining,cloudForeground:!document.hidden});
       if(!stillCurrent(token)){release(result?.cloudTicket);return;}
       const waiting=result?.cloudTicket;
       if(!waiting){
@@ -394,6 +397,12 @@
         const label=follow?'按鸣牌时的选择':planned?'按云端预案打':result?.cloudNote||'';
         displayChoice(result,label,receipt?'cloud':result?.cloudNote?'fallback':'local',follow?'meld_follow':planned?'ahead_plan':null);
         return;
+      }
+      if(result.reasoning&&Number.isFinite(result.decisionBy)){
+        memo.reasoning=result.reasoning;
+        timing.stop=Math.min(coachReasoning.cutoff(timing.start,timing.baseEnd,timing.tableEnd,memo.reasoning),
+          performance.now()+(result.decisionBy-Date.now()));
+        timing.short=timing.stop<timing.start+coachReasoning.entry(memo.reasoning.turn).turn-5;
       }
       activeCloudTicket=waiting;
       render('等云端定牌',result.awaitingPlan?'正在等回合前预案返回':'正在按实牌判断','');paintGuide(null);
@@ -485,6 +494,7 @@
     try{
       connectView();
       const s=await chrome.runtime.sendMessage({kind:'model-status',refresh:refresh===true});
+      if(s?.reasoning)currentReasoning=s.reasoning;
       retry=!s?.model || s.retry===true;
       if(pageOpen && version===initial && !tableStatus){
         if(s?.model)render(s.model+(s.waiting?'':'就绪'),[s.source,'等待下一局发牌'].filter(Boolean).join(' · '));

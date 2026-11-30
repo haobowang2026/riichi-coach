@@ -1810,6 +1810,18 @@ async function jsonResponse(response) {
 }
 
 // work/siwc-devkit/node_modules/.riichi-siwc-src/models.ts
+function responseError(body, requested, status, requestId) {
+  const err = apiError(body, status, requestId);
+  let detail = isObject(body) ? body : {};
+  if (isObject(detail.error)) detail = detail.error;
+  if (isObject(detail.detail)) detail = detail.detail;
+  const message2 = typeof detail.message === "string" ? detail.message : "";
+  const rejectedValue = !!requested && /invalid value|unsupported value|not supported/i.test(message2) && (message2.includes("'" + requested + "'") || message2.includes('"' + requested + '"')) && /supported|allowed|one of/i.test(message2) && /\blow\b/.test(message2) && /\bhigh\b/.test(message2);
+  if (requested && (status === 400 || status === 422 || status === void 0) && (err.param === "reasoning.effort" || rejectedValue)) {
+    return new ChatGPTError("effort_unavailable", "The Responses endpoint rejected the selected reasoning effort.", false, status, { param: "reasoning.effort" });
+  }
+  return err;
+}
 async function listModels(accessToken, signal) {
   const response = await fetchRemote("https://api.openai.com/v1/models", {
     headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
@@ -1827,7 +1839,19 @@ async function listModels(accessToken, signal) {
       throw new ChatGPTError("invalid_model_catalog", "ChatGPT returned an incomplete model listing. Try again.", true, response.status);
     }
     const tiers = [model.service_tiers, model.additional_speed_tiers, model.supported_service_tiers].filter(Array.isArray).flat().map((t) => typeof t === "string" ? t : t?.id ?? t?.service_tier ?? t?.value).filter((t) => ["standard", "default", "priority", "fast", "ultrafast"].includes(t));
-    result.push({ slug: model.slug, displayName: model.display_name, speedTiers: [...new Set(tiers)] });
+    const allowed = /* @__PURE__ */ new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+    const values = model.supports_reasoning_effort_updates === false ? [] : model.supported_reasoning_levels ?? model.supported_reasoning_efforts;
+    const reasoningLevels = Array.isArray(values) ? [...new Set(values.map(
+      (v) => typeof v === "string" ? v : v?.effort ?? v?.reasoning_effort ?? v?.level ?? v?.value ?? v?.id
+    ).filter((v) => typeof v === "string" && allowed.has(v)))] : void 0;
+    const defaultReasoning = model.default_reasoning_level ?? model.default_reasoning_effort;
+    result.push({
+      slug: model.slug,
+      displayName: model.display_name,
+      speedTiers: [...new Set(tiers)],
+      ...reasoningLevels ? { reasoningLevels } : {},
+      ...typeof defaultReasoning === "string" && reasoningLevels?.includes(defaultReasoning) ? { defaultReasoning } : {}
+    });
   }
   return result;
 }
@@ -3048,7 +3072,7 @@ var PlanSocket = class {
             timing: { transport: "socket", firstEventMs, firstTextMs, completedMs: Math.round(performance.now() - start) }
           });
         } else if (m.type === "error" || m.type === "response.failed") {
-          const err = apiError(m.type === "error" ? m : m.response);
+          const err = responseError(m.type === "error" ? m : m.response, opts.reasoningEffort, typeof m.status === "number" ? m.status : void 0);
           fail(err);
         } else if (m.type === "response.incomplete") {
           fail(new ChatGPTError("response_incomplete", "Response was incomplete.", true));
@@ -24478,7 +24502,7 @@ async function streamResponse(accessToken, options, signal, socket) {
         options.onDelta?.(event.delta);
       } else if (event.type === "response.failed" || event.type === "error") {
         const detail = event.type === "response.failed" ? event.response : event;
-        throw apiError(detail, response.status, result.request_id);
+        throw responseError(detail, options.reasoningEffort, response.status === 200 ? void 0 : response.status, result.request_id);
       } else if (event.type === "response.incomplete") {
         throw new ChatGPTError("response_incomplete", "ChatGPT stopped before completing the response. You can keep the partial text or try again.", true);
       } else if (event.type === "response.completed") {
@@ -24497,7 +24521,7 @@ async function streamResponse(accessToken, options, signal, socket) {
     if (error instanceof ChatGPTError) throw error;
     if (error instanceof OpenAI.APIError && !(error instanceof OpenAI.APIConnectionError) && !(error instanceof OpenAI.APIUserAbortError)) {
       const detail = typeof error.error === "string" ? { error: error.error } : error.error;
-      throw apiError(detail, error.status ?? response?.status, error.requestID ?? response?.headers.get("x-request-id"));
+      throw responseError(detail, options.reasoningEffort, error.status ?? response?.status, error.requestID ?? response?.headers.get("x-request-id"));
     }
     if (!response) throw new ChatGPTError("network_error", "Could not reach ChatGPT. Check your connection and try again.", true);
     if (error instanceof SyntaxError) throw new ChatGPTError("invalid_stream", "The response stream contained an invalid event. Try again.", true);

@@ -169,6 +169,7 @@
       if(v.source==='cloud'){
         if(['socket','http'].includes(v.transport))entry.transport=v.transport;
         if(['default','standard','fast','priority','ultrafast','flex'].includes(v.reportedTier))entry.reportedTier=v.reportedTier;
+        for(const k of ['requestedEffort','reportedEffort'])if(Object.hasOwn(coachReasoning.levels,v[k]))entry[k]=v[k];
       }
       enqueue(()=>transaction(['shown'],'readwrite',async s=>{
         const prev=await req(s.shown.get([c.key,c.step]));

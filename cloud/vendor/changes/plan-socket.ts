@@ -2,7 +2,8 @@
 // Bundled inside the authenticated local DevKit. A connection carries one
 // independent, store=false turn at a time. Never replay an accepted turn.
 import { createHash } from 'node:crypto';
-import { apiError, ChatGPTError, isObject } from './errors.js';
+import { ChatGPTError, isObject } from './errors.js';
+import { responseError } from './models.js';
 import type { ResponseInputMessage, StreamResponseOptions } from './types.js';
 
 type Reply = { text: string; reportedModel?: string; reportedTier?: string; reportedEffort?: string;
@@ -102,7 +103,7 @@ export class PlanSocket {
             reportedTier:typeof m.response.service_tier==='string'?m.response.service_tier:undefined,
             timing:{transport:'socket',firstEventMs,firstTextMs,completedMs:Math.round(performance.now()-start)}});
         }else if(m.type==='error' || m.type==='response.failed'){
-          const err=apiError(m.type==='error'?m:m.response);
+          const err=responseError(m.type==='error'?m:m.response,opts.reasoningEffort,typeof m.status==='number'?m.status:undefined);
           fail(err);
         }else if(m.type==='response.incomplete'){
           fail(new ChatGPTError('response_incomplete','Response was incomplete.',true));

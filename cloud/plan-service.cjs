@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const eventRules=require(fs.existsSync(path.join(__dirname,'../extension/event-rules.js'))?'../extension/event-rules.js':'../雀魂本地助手/event-rules.js');
+const reasoning=require(fs.existsSync(path.join(__dirname,'../extension/reasoning.js'))?'../extension/reasoning.js':'../雀魂本地助手/reasoning.js');
 const tile=/^(?:[0-9][mps]|[1-7]z)$/;
 const choice=/^(?:pass|kita|(?:discard|riichi) (?:[0-9][mps]|[1-7]z)(?: held)?|(?:ankan|kakan) (?:[0-9][mps]|[1-7]z)|(?:chi|pon) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) then (?:[0-9][mps]|[1-7]z)|daiminkan (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z))$/;
 const quickInstruction='Riichi, optimize first place and deal-in risk. Pick a legal ID using the supplied facts; answer with one integer.';
@@ -251,7 +252,7 @@ const errors={
   subscription_sharing_usage_unavailable:'暂时无法查询套餐用量',subscription_sharing_unsupported_capability:'此模型暂不支持这项请求',
   subscription_sharing_route_not_supported:'当前授权不能访问此推理路径',subscription_sharing_invalid_user:'请重新登录 ChatGPT',
   reauth_required:'请重新登录 ChatGPT',scope_not_granted:'需要授权使用套餐',access_denied:'你已取消本次授权',
-  network_error:'暂时连不上 OpenAI',catalog_timeout:'账号模型目录连接超时',effort_unavailable:'本次快答参数未被接受，下巡使用模型默认设置',model_unavailable:'所选模型当前不可用',invalid_choice:'云端没有返回可用动作',invalid_board:'桌况资料不完整',
+  network_error:'暂时连不上 OpenAI',catalog_timeout:'账号模型目录连接超时',effort_unavailable:'这个模型未接受所选思考档位，请刷新目录并重新选择',model_unavailable:'所选模型当前不可用',invalid_choice:'云端没有返回可用动作',invalid_board:'桌况资料不完整',
   socket_interrupted:'云端连接中断',stream_interrupted:'云端回复中断',invalid_stream:'云端回复不完整',revocation_failed:'已断开本机连接，请在 ChatGPT 设置核对授权'};
 function problem(e){
   const k=typeof e?.code==='string' && /^[a-z0-9_-]{1,74}$/i.test(e.code)?e.code:'request_failed';
@@ -398,7 +399,9 @@ class PlanService{
     this.catalogFile=path.join(folder,'available-models.json');
     this.onlineCheck=null;
     try{this.catalog=JSON.parse(fs.readFileSync(this.catalogFile,'utf8'));}catch{this.catalog=null;}
-    this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.defaultEffort=new Set();this.jobs=new Map();this.cache=new Map();this.block=null;this.lastReply=null;this.epoch=0;
+    if(this.catalog?.schema!==2)this.catalog=null;
+    this.rejectedLevels=new Map();
+    this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.jobs=new Map();this.cache=new Map();this.block=null;this.lastReply=null;this.lastAheadReply=null;this.epoch=0;
   }
   prefs(){
     try{return JSON.parse(fs.readFileSync(this.file,'utf8'));}catch(e){if(e.code==='ENOENT')return {enabled:false,model:''};throw e;}
@@ -413,9 +416,18 @@ class PlanService{
   invalidate(){
     this.transportScope.abort();this.transportScope=new AbortController();this.nextTransportCheck=0;
     this.onlineCheck=null;this.client.closeResponses?.();
-    this.epoch++;this.block=null;this.lastReply=null;this.catalog=null;this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.cache.clear();
+    this.epoch++;this.block=null;this.lastReply=null;this.lastAheadReply=null;this.catalog=null;this.catalogLoad=null;this.nextWarmAt=0;this.warmStarted=false;this.cache.clear();
     for(const job of this.jobs.values())job.controller.abort();
     this.jobs.clear();
+  }
+  capability(row,profile){
+    const unavailable=reasoning.listed(row).filter(k=>{
+      const key=JSON.stringify([profile,row.slug,k]),until=this.rejectedLevels.get(key);
+      if(until>Date.now())return true;
+      if(until)this.rejectedLevels.delete(key);
+      return false;
+    });
+    return unavailable.length?{...row,unavailableReasoningLevels:unavailable}:row;
   }
   async models(session,signal,fresh=false,preconnect=false){
     if(!session.sharing)return [];
@@ -427,7 +439,7 @@ class PlanService{
       const load={id},catalogTimer=AbortSignal.timeout(20000);
       load.promise=this.client.listModels({signal:catalogTimer}).then(rows=>{
         if(epoch===this.epoch){
-          this.catalog={id,rows,at:Date.now()};
+          this.catalog={schema:2,id,rows,at:Date.now()};
           this.onlineCheck={id,at:this.catalog.at};
           const tmp=this.catalogFile+'.'+crypto.randomUUID()+'.tmp';
           try{
@@ -457,7 +469,7 @@ class PlanService{
   }
   async status(detail=false,verifyNetwork=false){
     const pref=this.prefs(),s=await this.client.getSession();
-    const own=pref.profile===s.profileId;
+    const own=typeof s.profileId==='string'&&s.profileId.length>0&&pref.profile===s.profileId;
     const out={enabled:pref.enabled===true,sharing:s.sharing===true&&own,status:s.status,model:own?pref.model||'':'',anticipate:own&&pref.anticipate===true,welcome:!!pref.welcome,
       ...(this.block&&this.block.until>Date.now()?{error:this.block.error}:{}),...(s.error?{error:problem(s.error)}:{})};
     if(out.enabled && out.sharing && this.client.responsesReady && !this.client.responsesReady() && Date.now()>=this.nextTransportCheck){
@@ -465,9 +477,12 @@ class PlanService{
     }
     if(detail){
       out.account=s.identity?.name||s.profileLabel||'';
-      if(s.sharing){try{out.models=await this.models(s,undefined,true,verifyNetwork);}catch(e){out.error=problem(e);}}
+      if(s.sharing){try{out.models=(await this.models(s,undefined,true,verifyNetwork)).map(m=>this.capability(m,s.profileId));}catch(e){out.error=problem(e);}}
       if(this.lastReply?.profile===s.profileId && this.lastReply){
         const {profile,...publicReceipt}=this.lastReply;out.lastReply=publicReceipt;
+      }
+      if(this.lastAheadReply?.profile===s.profileId&&this.lastAheadReply){
+        const {profile,...publicReceipt}=this.lastAheadReply;out.lastAheadReply=publicReceipt;
       }
     }else if(out.enabled && out.sharing && (!this.warmStarted || !this.catalog || this.catalog.id!==s.profileId || Date.now()-this.catalog.at>=300000) && Date.now()>=this.nextWarmAt){
       // Fetch the account catalog in the lobby and between turns. A live
@@ -479,6 +494,15 @@ class PlanService{
     }
     out.transportReady=out.sharing && this.client.responsesReady?.()===true;
     out.networkVerified=out.sharing && !!this.onlineCheck && this.onlineCheck.id===s.profileId && Date.now()-this.onlineCheck.at<60000;
+    if(own){
+      const rows=out.models||(this.catalog&&this.catalog.id===s.profileId?this.catalog.rows:[])||[];
+      const current=this.capability(rows.find(m=>m.slug===out.model)||(!out.model&&(rows.find(m=>m.slug==='gpt-6.2-sol')||rows[0]))||{slug:out.model},s.profileId);
+      if(!out.model&&out.enabled&&current.slug)out.model=current.slug;
+      const saved=pref.reasoningByModel?.[current.slug];
+      out.reasoning=!rows.length&&saved?saved:reasoning.preferences(current,saved);
+      if(detail&&saved&&rows.length&&!reasoning.valid(current,saved))out.reasoningNotice='已保存的档位与当前目录不符，请重新选择后保存。';
+      if(detail)out.reasoningByModel=Object.fromEntries(rows.map(m=>[m.slug,reasoning.preferences(m,pref.reasoningByModel?.[m.slug])]));
+    }
     return out;
   }
   async signIn(){
@@ -487,7 +511,7 @@ class PlanService{
     this.invalidate();
     if(s.sharing){
       const pref=this.prefs(),same=pref.profile===s.profileId;
-      this.save({enabled:true,model:same?pref.model:'',anticipate:same&&pref.anticipate===true,profile:s.profileId});
+      this.save({enabled:true,model:same?pref.model:'',anticipate:same&&pref.anticipate===true,reasoningByModel:same?pref.reasoningByModel||{}:{},profile:s.profileId});
     }
     return this.status(true);
   }
@@ -501,14 +525,21 @@ class PlanService{
     if(cmd.action==='local'){this.invalidate();this.save({enabled:false});return this.status(true);}
     if(cmd.action==='welcome'){this.save({welcome:true});return this.status(true);}
     if(cmd.action==='disconnect'){
-      this.invalidate();this.save({enabled:false,model:'',anticipate:false});await this.client.disconnect();return this.status();
+      this.invalidate();this.save({enabled:false,model:'',anticipate:false,reasoningByModel:{}});await this.client.disconnect();return this.status();
     }
     if(cmd.action!=='enable')throw failure('invalid_request');
-    const s=await this.client.getSession();if(!s.sharing)throw failure('no_plan');
+    const epoch=this.epoch,s=await this.client.getSession();if(!s.sharing)throw failure('no_plan');
     this.catalog=null;const models=await this.models(s);
-    if(!models.some(m=>m.slug===cmd.model))throw failure('model_unavailable');
-    this.invalidate();this.catalog={id:s.profileId,rows:models,at:Date.now()};
-    this.save({enabled:true,model:cmd.model,profile:s.profileId,anticipate:this.prefs().profile===s.profileId&&this.prefs().anticipate===true});return this.status(true);
+    if(epoch!==this.epoch)throw failure('cancelled');
+    const row=models.find(m=>m.slug===cmd.model);if(!row)throw failure('model_unavailable');
+    const model=this.capability(row,s.profileId);
+    if(cmd.reasoning!==undefined&&!reasoning.valid(model,cmd.reasoning))throw failure('effort_unavailable');
+    if(cmd.anticipate!==undefined&&typeof cmd.anticipate!=='boolean')throw failure('invalid_request');
+    const pref=this.prefs(),same=pref.profile===s.profileId,byModel={...(same?pref.reasoningByModel:{})};
+    if(cmd.reasoning)byModel[model.slug]=reasoning.preferences(model,cmd.reasoning);
+    this.invalidate();this.catalog={schema:2,id:s.profileId,rows:models,at:Date.now()};
+    this.save({enabled:true,model:model.slug,profile:s.profileId,anticipate:cmd.anticipate??(same&&pref.anticipate===true),reasoningByModel:byModel});
+    return this.status(true);
   }
   consume(job,signal){
     job.consumers++;
@@ -531,27 +562,31 @@ class PlanService{
   async choose(raw,expiresAt,trialModel=null,signal,trialTier=null,ahead=false){
     if(signal?.aborted)throw failure('cancelled');
     if(!Number.isFinite(expiresAt))throw failure('timeout');
-    const stopAt=Math.min(expiresAt,Date.now()+(ahead?14000:7000)),left=()=>stopAt-Date.now();
-    const pref=this.prefs();
+    const began=Date.now(),epoch=this.epoch,pref=this.prefs();
     if(!pref.enabled||ahead&&!pref.anticipate)throw failure('local');
     const board=ahead?cleanAheadTable(raw):cleanBoard(raw);
     if(this.block && Date.now()<this.block.until)throw failure(this.block.error.code);
     const session=await this.client.getSession();if(!session.sharing||session.profileId!==pref.profile)throw failure('no_plan');
-    if(signal?.aborted)throw failure('cancelled');
+    if(signal?.aborted||epoch!==this.epoch)throw failure('cancelled');
+    const wanted=trialModel||pref.model,phase=ahead?'ahead':'turn';
+    const oldRow=this.catalog?.id===session.profileId?this.catalog.rows?.find(m=>m.slug===wanted):null;
+    const saved=pref.reasoningByModel?.[wanted];
+    const choice=saved?.[phase]??reasoning.preferences(oldRow||{slug:wanted})[phase];
+    let stopAt=Math.min(expiresAt,began+reasoning.entry(choice)[phase]);
+    const left=()=>stopAt-Date.now();
     if(!Number.isFinite(left()) || left()<150)throw failure('timeout');
-    const wanted=trialModel||pref.model;
     const tier=trialTier||'standard';
-    const hash=crypto.createHash('sha256').update(JSON.stringify([session.profileId,wanted,tier,ahead,board])).digest('hex');
+    const hash=crypto.createHash('sha256').update(JSON.stringify([session.profileId,wanted,tier,ahead,choice,board])).digest('hex');
     for(const [k,entry] of this.cache)if(Date.now()>entry.until)this.cache.delete(k);
     if(this.cache.has(hash)){const entry=this.cache.get(hash);if(entry.error)throw failure(entry.error.code);return entry.value;}
     if(this.jobs.has(hash))return this.consume(this.jobs.get(hash),signal);
     if(this.jobs.size>=2||ahead&&this.jobs.size)throw failure('busy');
-    const controller=new AbortController(),epoch=this.epoch,start=performance.now();
-    const timer=setTimeout(()=>controller.abort('expired'),Math.max(1,left()));
+    const controller=new AbortController(),start=performance.now();
+    let timer=setTimeout(()=>controller.abort('expired'),Math.max(1,left()));
     const job={hash,controller,consumers:0,settled:false,promise:null};
     this.jobs.set(hash,job);
     job.promise=(async()=>{
-      let stage='catalog',attemptedFastModel=null,requestedModel=wanted||null;
+      let stage='catalog',effort=null,requestedModel=wanted||null;
       try{
         const rows=await this.models(session,controller.signal);
         const model=wanted?rows.find(m=>m.slug===wanted):rows.find(m=>m.slug==='gpt-6.2-sol')||rows[0];
@@ -559,10 +594,16 @@ class PlanService{
         requestedModel=model.slug;
         if(controller.signal.aborted||epoch!==this.epoch||left()<150)throw failure('timeout');
         stage='inference';
-        if(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug) && !this.defaultEffort.has(model.slug))attemptedFastModel=model.slug;
+        const selected=reasoning.preferences(this.capability(model,session.profileId),saved)[phase];
+        if(saved&&saved[phase]!==selected)throw failure('effort_unavailable');
+        effort=selected==='default'?null:selected;
+        const cutoff=Math.min(expiresAt,began+reasoning.entry(selected)[phase]);
+        if(cutoff<stopAt){
+          stopAt=cutoff;clearTimeout(timer);if(left()<150)throw failure('timeout');
+          timer=setTimeout(()=>controller.abort('expired'),left());
+        }
         const binding=ahead&&!Array.isArray(board);
         const packet=ahead?(binding?bindingInput(board):aheadInput(board)):modelInput(board);
-        const effort=ahead?(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug)?'high':null):(attemptedFastModel?'low':null);
         let instruction=ahead?'Riichi. Choose ONE plan for our waiting hand to optimize first-place chances. 1 balanced local line, 2 prioritize speed with a yaku, 3 pursue hand value, 4 defend against current threats. Weigh points needed to catch first or protect a lead, live waits and risk. Conditional examples show possible draws or public offers. Each alternative lists move, shanten and unseen improvements. byStrategy gives its 1-based alternative index for each plan.':instructionsFor(packet);
         if(ahead)instruction+=binding?' Approve the concrete action for EVERY trigger in table. D=our draw, L=upstream discard with chi available, P=discard offering pon/kan. In moves the four slots follow strategy order, a single move applies to all, and * means the drawn tile. Return a single integer 1-4 to approve that column throughout. If a branch needs a different listed move, return [default,["D3s",slot],...] with only the exceptions. No commentary.':' Respond only with the strategy number.';
         const result=await this.client.streamResponse({model:model.slug,instructions:instruction,input:JSON.stringify(packet),signal:controller.signal,
@@ -580,19 +621,18 @@ class PlanService{
         const reportedEffort=['none','minimal','low','medium','high','xhigh','max','ultra'].includes(result.reportedEffort)?result.reportedEffort:null;
         const value={...(ahead?aheadResult:{action}),model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,requestedEffort:effort,reportedEffort,
           ms:Math.round(performance.now()-start),...(result.timing?{timing:result.timing}:{})};
-        if(!ahead)this.lastReply={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,requestedEffort:effort,reportedEffort,ms:value.ms,at:Date.now()};
+        this[ahead?'lastAheadReply':'lastReply']={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,requestedEffort:effort,reportedEffort,ms:value.ms,at:Date.now()};
         this.onlineCheck={id:session.profileId,at:Date.now()};
         this.cache.set(hash,{value,until:Date.now()+120000});return value;
       }catch(e){
         if(controller.signal.aborted)e=failure(controller.signal.reason==='expired' && epoch===this.epoch?'timeout':'cancelled');
         if(controller.signal.aborted && epoch===this.epoch && this.prefs().enabled)this.warmTransport();
-        if(!ahead&&attemptedFastModel && /^reasoning(?:\.effort)?$/.test(e.param||'') && [400,422].includes(e.status)){
-          this.defaultEffort.add(attemptedFastModel);e=failure('effort_unavailable');
-        }
+        if(effort&&/^reasoning(?:\.effort)?$/.test(e.param||'')&&[400,422].includes(e.status))e=failure('effort_unavailable');
         e.stage=stage;
         const error=problem(e);
         if(epoch===this.epoch && error.code!=='cancelled'){
-          if(!ahead)this.lastReply={profile:session.profileId,requestedModel,reportedModel:null,ms:Math.round(performance.now()-start),at:Date.now(),error};
+          if(effort&&error.code==='effort_unavailable')this.rejectedLevels.set(JSON.stringify([session.profileId,requestedModel,effort]),Date.now()+1800000);
+          this[ahead?'lastAheadReply':'lastReply']={profile:session.profileId,requestedModel,requestedEffort:effort,reportedModel:null,ms:Math.round(performance.now()-start),at:Date.now(),error};
           this.cache.set(hash,{error,until:Date.now()+30000});
           const hard=['subscription_sharing_usage_limit_exceeded','subscription_sharing_user_not_eligible','subscription_sharing_unsupported_capability','subscription_sharing_route_not_supported','reauth_required','model_unavailable'].includes(error.code);
           const sharedBlock=['subscription_sharing_usage_limit_exceeded','subscription_sharing_user_not_eligible','reauth_required'].includes(error.code);

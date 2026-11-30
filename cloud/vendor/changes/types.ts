@@ -39,6 +39,8 @@ export interface LoginProfile {
 
 export interface ChatGPTModel {
   speedTiers?: string[];
+  reasoningLevels?: string[];
+  defaultReasoning?: string;
   slug: string;
   displayName: string;
 }
@@ -76,7 +78,7 @@ export interface ResponseInputMessage {
 }
 
 export interface StreamResponseOptions {
-  reasoningEffort?: "low"|"high";
+  reasoningEffort?: "none"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max";
   serviceTier?: "fast"|"priority";
   model: string;
   input: string | ResponseInputMessage[];

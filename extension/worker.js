@@ -1,4 +1,4 @@
-importScripts('event-rules.js','shanten.js','scoring.js');
+importScripts('event-rules.js','shanten.js','scoring.js','reasoning.js');
 
 const tileTypes=Array.from({length:34},(_,i)=>(i%9+1)+'mpsz'[Math.floor(i/9)]);
 const normal=t=>t.replace('0','5');
@@ -298,13 +298,13 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
     (async()=>{
       const profile=await lookupPlan(false,s.refresh===true),v=chrome.runtime.getManifest().version;loadedReceipt(sender);
       if(profile?.enabled){
-        const model='ChatGPT 订阅教练 '+v,err=profile.error;
+        const model='ChatGPT 订阅教练 '+v,err=profile.error,reasoning=profile.reasoning;
         const retry=['network_error','connection_error','catalog_timeout','timeout','socket_interrupted','stream_interrupted',
           'identity_verification_unavailable','subscription_sharing_usage_unavailable'].includes(err?.code);
-        if(!profile.sharing)return {model,source:err?.message||'套餐待授权，可在模型设置中连接',waiting:true,retry};
-        if(err)return {model,source:err.message||'云端暂时不可用',waiting:true,retry};
-        if(profile.transportReady||profile.networkVerified)return {model,source:'已授权，云端已连通'};
-        return {model,source:'订阅授权已保存，正在连接云端',retry:true,waiting:true};
+        if(!profile.sharing)return {model,reasoning,source:err?.message||'套餐待授权，可在模型设置中连接',waiting:true,retry};
+        if(err)return {model,reasoning,source:err.message||'云端暂时不可用',waiting:true,retry};
+        if(profile.transportReady||profile.networkVerified)return {model,reasoning,source:'已授权，云端已连通'};
+        return {model,reasoning,source:'订阅授权已保存，正在连接云端',retry:true,waiting:true};
       }
       const ok=await s42Native.warm();return {model:(ok?'S42 教练 ':'打点教练 ')+v,
         source:!profile?'本机建议可用，正在重连订阅组件':ok?'四麻模型已连接':'本机快速建议可用，正在连接 S42',retry:!profile||!ok};

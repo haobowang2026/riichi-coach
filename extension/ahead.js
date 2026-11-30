@@ -163,17 +163,18 @@ async function cloudAhead(p,examples,rows){
   if(p.stopped||p.sent||!examples.length||!rows.length||!planPipe.state?.enabled||!planPipe.state.sharing||!planPipe.state.anticipate)return;
   p.sent=true;lastAheadSpend.set(p.owner,p.spendKey);p.inflight=true;p.ticket=crypto.randomUUID();notifyAhead(p);
   const sentAt=Date.now();
+  const budget=coachReasoning.entry(planPipe.state.reasoning?.ahead).ahead;
   try{
     const cases={examples:examples.map(b=>({when:b.when,tile:b.tile,board:b.board,plans:b.plans})),
       table:rows.map(b=>({when:b.when,tile:b.tile,plans:b.plans}))};
     p.submitted=new Set(rows);
-    const m=await planPipe.rpc({kind:'plan-ahead',cases,ticket:p.ticket,expiresAt:Date.now()+14000},14000);
+    const m=await planPipe.rpc({kind:'plan-ahead',cases,ticket:p.ticket,expiresAt:sentAt+budget},budget);
     const d=m?.data;
     if(p.stopped||p.generation!==planGeneration)return;
     if(d?.bound!==true||typeof d.reportedModel!=='string'||!d.reportedModel||!aheadStyles.includes(d.style)||
        !Array.isArray(d.actions)||!Array.isArray(d.slots)||d.actions.length!==rows.length||d.slots.length!==rows.length||
        !rows.every((b,i)=>Number.isInteger(d.slots[i])&&d.slots[i]>=0&&d.slots[i]<4&&b.plans[d.slots[i]]===d.actions[i]&&b.legal.includes(d.actions[i]))){
-      p.cloudNote=m?.error?.message||(!m?(Date.now()-sentAt>=13500?'云端预案超时':'云端预案连接未就绪'):'云端预案未通过校验');return;
+      p.cloudNote=m?.error?.message||(!m?(Date.now()-sentAt>=budget-250?'云端预案超时':'云端预案连接未就绪'):'云端预案未通过校验');return;
     }
     p.receipt={reported:d.reportedModel,requested:d.requestedModel||planPipe.state.model,effort:d.reportedEffort||null,
       requestedEffort:d.requestedEffort||null,ms:d.ms,tier:d.reportedTier||null,transport:d.timing?.transport||null};

@@ -5,15 +5,28 @@
 :root{color-scheme:light dark;font:15px/1.55 system-ui,"Microsoft YaHei UI",sans-serif;--line:#8885;--muted:#767b79}
 *{box-sizing:border-box}body{margin:8vh auto;padding:0 20px;max-width:590px}h1{font-size:27px;margin:0 0 14px}h2{font-size:17px;margin:0}p{margin:6px 0}section{padding:17px 0;border-bottom:1px solid var(--line)}label{display:block;margin:10px 0 3px}
 button,select{font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 11px}button{cursor:pointer}button:disabled,select:disabled{opacity:.6;cursor:default}select{width:100%;max-width:345px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 6px}a{color:LinkText}.muted{font-size:13px;color:var(--muted)}#signin{background:#111;color:#fff;display:inline-flex;align-items:center;gap:8px}#signin img{width:18px;height:18px}.primary{background:#18604e;color:white}.alert{color:#b55626}[hidden]{display:none!important}dialog{max-width:360px;border:1px solid var(--line);border-radius:10px;padding:20px}
+.efforts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0 10px}
+.effort{padding:10px 13px;border:1px solid var(--line);border-radius:8px}.effort label{margin:0 0 5px;font-weight:600}
+.effort select{width:100%;max-width:none}.effort .muted{margin-bottom:0}
+.check{display:flex;align-items:flex-start;gap:7px}.check input{margin:5px 0 0;accent-color:#18604e}
+#clockExample{padding:8px 10px;border-left:3px solid #559282;background:#4588750d}
+#saveState{color:#367662}.receipt{white-space:pre-line}@media(max-width:480px){.efforts{grid-template-columns:1fr}}
+@media(prefers-color-scheme:dark){:root{--muted:#b6c3bd}#saveState{color:#97d5b2}}
 </style></head><body><main><h1>决策模型</h1><p id="status" role="status" aria-live="polite">正在读取本机连接…</p>
 <section><h2>ChatGPT 订阅</h2><p>三人和四人对局中，教练会把你的手牌、公开桌况和合法动作发给所选模型。请求使用你授权的 ChatGPT 套餐额度或可用点数。</p>
 <div class="row"><button id="signin"><span>使用 ChatGPT 登录</span></button><button id="cancel" hidden>取消登录</button></div>
-<div id="selectArea" hidden><p id="account" class="muted"></p><p id="lastReply" class="muted" hidden></p><label for="model">云端模型</label><select id="model"></select>
-<div class="row"><button class="primary" id="enable">使用所选云端模型</button><button id="disconnect">断开账号</button></div></div>
-<label id="aheadArea" hidden><input type="checkbox" id="ahead"> 对手回合让云端提前推演</label>
-<p id="aheadHelp" class="muted" hidden>每次自己出牌后，云端最多用一次套餐请求确认条件出牌表，也可以单独调整某个分支。Astra 和 Sol 在这一步请求高思考。命中实牌时直接显示已定牌的动作。</p>
+<div id="selectArea" hidden><p id="account" class="muted"></p><p id="lastReply" class="muted receipt" hidden></p><label for="model">云端模型</label><select id="model"></select>
+<div class="efforts"><div class="effort"><label for="turnEffort">自己回合的思考强度</label>
+<select id="turnEffort" aria-describedby="turnHint clockExample"></select><p class="muted" id="turnHint"></p></div>
+<div class="effort"><label for="aheadEffort">提前推演的思考强度</label>
+<select id="aheadEffort" aria-describedby="aheadHint"></select><p class="muted" id="aheadHint"></p></div></div>
+<p id="catalogNote" class="muted" hidden></p>
+<label class="check" id="aheadArea"><input type="checkbox" id="ahead"> 对手回合让云端提前推演</label>
+<label class="check"><input type="checkbox" id="useBank"> 允许自己回合使用部分长考等待云端</label>
+<p id="clockExample" class="muted" aria-live="polite"></p>
+<div class="row"><button class="primary" id="enable">保存并使用</button><button id="disconnect">断开账号</button><span id="saveState" role="status" class="muted"></span></div></div>
 <p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理 ChatGPT 用量与应用限制</a></p></section>
-<section><h2>本机快选</h2><p>四人场使用 S42，三人场使用三麻规则。需要云端现算时，只显示等待倒计时，通常最多 3.5 秒。时间较短会提前采用本机结果。看到「已定牌」即可操作。</p><div class="row"><button id="local">切换到本机</button><button id="refresh">检查连接</button></div></section>
+<section><h2>本机快选</h2><p>四人场使用 S42，三人场使用三麻规则。时间不足时会定下本机建议。看到「已定牌」即可操作，进入长考后仍会显示。</p><div class="row"><button id="local">切换到本机</button><button id="refresh">检查连接</button></div></section>
 <p id="feedback" class="alert" role="status" aria-live="polite"></p>
 <dialog id="welcome"><h2>正在使用你的 ChatGPT 套餐</h2><p>三麻和四麻的云端判断会使用这个账号的额度。你可以在 ChatGPT 设置中管理本应用用量。</p><button id="dismiss">知道了</button></dialog>
-</main><script src="plan-settings.js"></script></body></html>
+</main><script src="reasoning.js"></script><script src="plan-settings.js"></script></body></html>
