@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const eventRules=require(fs.existsSync(path.join(__dirname,'../extension/event-rules.js'))?'../extension/event-rules.js':'../雀魂本地助手/event-rules.js');
 const tile=/^(?:[0-9][mps]|[1-7]z)$/;
 const choice=/^(?:pass|kita|(?:discard|riichi) (?:[0-9][mps]|[1-7]z)(?: held)?|(?:ankan|kakan) (?:[0-9][mps]|[1-7]z)|(?:chi|pon) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) then (?:[0-9][mps]|[1-7]z)|daiminkan (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z) (?:[0-9][mps]|[1-7]z))$/;
 const quickInstruction='Riichi, optimize first place and deal-in risk. Pick a legal ID using the supplied facts; answer with one integer.';
@@ -10,24 +11,76 @@ function oneTile(t){if(typeof t!=='string'||!tile.test(t))invalid();return t;}
 function cleanBoard(x){
   const players=integer(x.players??x.scores?.length,3,4),seat=v=>integer(v,0,players-1);
   const event=x.eventRule;
-  if(event!=null && (players!==4||!['eclipse','fever','chant'].includes(event)))invalid();
+  if(event!=null && !eventRules.allowed(event,players))invalid();
   const perSeat=(rows,fn)=>{if(!Array.isArray(rows)||rows.length!==players)invalid();return rows.map(fn);};
-  const tableTile=t=>{oneTile(t);if(players===3 && /^[02-8]m$/.test(t))invalid();return t;};
+  const tableTile=t=>{oneTile(t);if(players===3 && /^[02-8]m$/.test(t)||event==='blood'&&(t[1]==='z'||t[0]==='0'))invalid();return t;};
+  const phase=x.eventPhase,ctx=x.eventContext||{};
+  if(phase!=null && !(Object.hasOwn(eventRules.phases,phase)&&eventRules.phases[phase].includes(event)||['blood','wild'].includes(event)&&['rank','call','kan'].includes(phase)))invalid();
   const board={players,seat:seat(x.seat),seatWind:seat(x.seatWind),roundWind:integer(x.roundWind,0,3),handNo:integer(x.handNo,1,players),
     honba:integer(x.honba,0,100),sticks:integer(x.sticks,0,100),remaining:integer(x.remaining,0,71),
-    scores:perSeat(x.scores,v=>integer(v,-1000000,1000000)),hand:list(x.hand,14,tableTile),doraIndicators:list(x.doraIndicators,5,tableTile),
+    scores:perSeat(x.scores,v=>integer(v,-1000000,1000000)),hand:list(x.hand,phase==='give'?17:14,tableTile),doraIndicators:list(x.doraIndicators,5,tableTile),
     rivers:perSeat(x.rivers,r=>list(r,40,tableTile)),melds:perSeat(x.melds,r=>list(r,4,g=>({tiles:list(g.tiles,4,tableTile),closed:g.closed===true}))),
     riichi:list(x.riichi,players-1,seat),passedAfterRiichi:perSeat(x.passedAfterRiichi,r=>list(r,34,tableTile)),
     furiten:x.furiten===true,offered:x.offered==null?null:tableTile(x.offered),fromSeat:x.fromSeat==null?null:seat(x.fromSeat),
     drawn:x.drawn==null?null:tableTile(x.drawn),
     efficiency:list(x.efficiency,14,r=>{
       const row=[tableTile(r[0]),integer(r[1],-1,13),integer(r[2],0,136),integer(r[3],0,136)];
-      if(r.length>4)row.push(integer(r[4],event==='eclipse'?-5:0,event==='eclipse'?11:6),list(r[5],players-1,seat),r[6]===true);
+      if(r.length>4)row.push(integer(r[4],event==='eclipse'?-5:0,['eclipse','arcana'].includes(event)?11:6),list(r[5],players-1,seat),r[6]===true);
       return row;
     }),
-    choices:list(x.choices,200,a=>{if(typeof a!=='string'||a.length>48||!choice.test(a))invalid();return a;})};
+    choices:list(x.choices,200,a=>{if(typeof a!=='string'||a.length>60)invalid();return a;})};
   if(!board.hand.length||!board.choices.length||new Set(board.choices).size!==board.choices.length)invalid();
   if(event)board.eventRule=event;
+  if(event){
+    const c={};
+    if(event==='dragon')c.dragonSeat=seat(ctx.dragonSeat);
+    if(eventRules.bloodEnd(event))c.outSeats=list(ctx.outSeats||[],3,seat);
+    if(c.outSeats && (new Set(c.outSeats).size!==c.outSeats.length || c.outSeats.includes(board.seat)))invalid();
+    if(event==='stars')c.starPool=list(ctx.starPool||[],3,tableTile);
+    if(['mirror','opened','fate'].includes(event)&&ctx.openTiles)c.openTiles=perSeat(ctx.openTiles,a=>list(a,14,tableTile));
+    if(event==='fate')c.fateCounts=perSeat(ctx.fateCounts,v=>integer(v,0,4));
+    if(event==='blood'&&ctx.gaps)c.gaps=perSeat(ctx.gaps,g=>{if(!['m','p','s'].includes(g))invalid();return g;});
+    if(event==='wild'){if(ctx.wild!==true)invalid();c.wild=true;}
+    if(event==='burst'&&ctx.burstState)c.burstState=perSeat(ctx.burstState,v=>[integer(v[0],0,6),v[1]===true]);
+    if(event==='arcana'){c.spellCode=integer(ctx.spellCode,10101,50505);if(!eventRules.cards(c.spellCode).every(n=>n>=1&&n<=5))invalid();}
+    if(event==='vulture'&&ctx.returnGroups){
+      c.returnGroups=list(ctx.returnGroups,3,g=>[seat(g[0]),integer(g[1],1,3)]);
+      if(new Set(c.returnGroups.map(g=>g[0])).size!==c.returnGroups.length||c.returnGroups.some(g=>g[0]===board.seat)||
+        c.returnGroups.reduce((n,g)=>n+g[1],0)>3)invalid();
+    }
+    if(event==='stake'&&ctx.reachBet!=null){if(![0,1000,5000,10000].includes(ctx.reachBet))invalid();c.reachBet=ctx.reachBet;}
+    if(ctx.doubleReach===true)c.doubleReach=true;
+    if(ctx.afterReachCuts!=null)c.afterReachCuts=integer(ctx.afterReachCuts,0,40);
+    board.eventContext=c;
+  }
+  for(const a of board.choices){
+    const words=a.split(' '),verb=words[0];
+    if(phase && Object.hasOwn(eventRules.phases,phase)){
+      const verbs={exchange:['exchange'],give:['give'],star:['take'],gap:['gap'],lock:['lock','pass'],unveil:['unveil','pass']};
+      if(!verbs[phase].includes(verb))invalid();
+    }
+    if(choice.test(a)){if(event==='blood'&&['chi','riichi','kita'].includes(verb))invalid();continue;}
+    if(['exchange','give'].includes(verb)){
+      if(verb!==phase||words.length!==(verb==='exchange'?4:1+(board.eventContext?.returnGroups||[]).reduce((n,g)=>n+g[1],0)))invalid();
+      const held=board.hand.slice();for(const t of words.slice(1)){tableTile(t);const i=held.indexOf(t);if(i<0)invalid();held.splice(i,1);}
+      if(event==='blood'&&new Set(words.slice(1).map(t=>t[1])).size!==1)invalid();continue;
+    }
+    if(verb==='gap'&&phase==='gap'&&words.length===2&&['m','p','s'].includes(words[1]))continue;
+    if(verb==='take'&&phase==='star'&&words.length===2&&board.eventContext.starPool.includes(words[1]))continue;
+    if((verb==='unveil'||verb==='lock')&&phase===verb&&words.length===1&&board.scores[board.seat]>=(verb==='lock'?4000:2000))continue;
+    if(words.length===3&&board.choices.includes(words.slice(0,2).join(' '))&&board.hand.includes(words[1])){
+      if(event==='stake'&&verb==='riichi'&&['bet5000','bet10000'].includes(words[2])&&board.scores[board.seat]>=Number(words[2].slice(3)))continue;
+      if(event==='night'&&words[2]==='hidden'&&['discard','riichi'].includes(verb)&&board.scores[board.seat]>=(verb==='riichi'?2000:1000))continue;
+    }
+    invalid();
+  }
+  if(phase){
+    board.eventPhase=phase;board.eventMoves=list(x.eventMoves,200,r=>{
+      if(!board.choices.includes(r[0]))invalid();
+      return [r[0],integer(r[1],-1,13),integer(r[2],0,136),integer(r[3],0,1000000)];
+    });
+    if(new Set(board.eventMoves.map(r=>r[0])).size!==board.choices.length)invalid();
+  }
   if(event==='chant'){
     const row=r=>{
       if(!Array.isArray(r)||r.length!==4)invalid();
@@ -155,6 +208,14 @@ function modelInput(board){
     scores:board.scores,behindFirst:gap,left:board.remaining,hand:packTiles(hand),
     doraIndicators:packTiles(board.doraIndicators),rivers:board.rivers.map(packTiles),choices};
   if(board.eventRule)packet.eventRule=board.eventRule;
+  if(board.eventRule&&Object.keys(board.eventContext||{}).length)packet.eventContext=board.eventContext;
+  if(board.eventRule==='arcana')packet.spells=eventRules.cards(board.eventContext.spellCode).map((id,i)=>eventRules.spellHints[i][id-1]);
+  if(board.eventRule==='comeback')packet.winMultipliersBySeat=board.scores.map(eventRules.multiple);
+  if(board.eventRule==='fate'){
+    const marked=board.eventContext.openTiles?.[board.seat]||[];
+    packet.mandatoryMarkedCuts=[...new Set(marked)].filter(t=>board.hand.filter(v=>v===t).length===marked.filter(v=>v===t).length);
+  }
+  if(board.eventPhase){packet.phase=board.eventPhase;packet.eventMoves=board.eventMoves.map(([a,...data])=>[moves.get(a),...data]);}
   if(board.eventRule==='chant'){
     packet.chantRows=board.chantRows;packet.bonusAfterHandOrDrawCut=board.chantCutHan;
     if(board.chantAfterClaim)packet.offeringSeatRowIfCalled=board.chantAfterClaim;
@@ -197,6 +258,8 @@ function modelInput(board){
 }
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
+  if(eventRules.instructions[packet.eventRule])parts.push(eventRules.instructions[packet.eventRule]);
+  if(packet.eventMoves)parts.push('Event moves are locally verified options [ID, shape distance, unseen advancing copies when measured, conditional win points when measured]. Zero for an unmeasured figure is not evidence of zero chances. Choose only a listed ID.');
   if(packet.eventRule==='eclipse')parts.push('Dora Eclipse: 3 initial indicators, cap 5. Each ordinary successor dora +2, each tile identical to an indicator -1, red +1. Stack across indicators. doraLost is signed net value. Ura unknown (may help or hurt). Ordinary wins need yaku, at least 1 effective han; natural yakuman unaffected. Ron estimates already include visible modifiers.');
   if(packet.eventRule==='fever')parts.push('Dora Fever: three initial dora indicators, maximum five. Count each successor once per marker, red separately. Dora needs a yaku. Compare larger payouts for all players; unknown ura excluded from estimates.');
   if(packet.eventRule==='chant')parts.push('Chanting: each seat row is [last cut (0 none,1 held,2 drawn), run, longest held, longest drawn] in its remaining river. Each category adds 1/2/3/5/12 han at held 3/6/9/12/18 or drawn 3/5/7/9/12. A claimed discard leaves that river. bonusAfterHandOrDrawCut gives our two projected totals. Discarding the drawn face uses the drawn copy unless marked held. Same shape and safety, different bonus. Ron estimates include that choice. Balance bonus against speed, yaku and opponents.');

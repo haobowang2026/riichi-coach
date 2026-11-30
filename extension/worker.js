@@ -17,7 +17,7 @@ function shapeFor(hand,groups) {
 }
 function knownCounts(s) {
   const known={};
-  for(const tile of [...s.visible,...s.hand,...s.indicators]) {
+  for(const tile of [...s.visible,...s.hand,...s.indicators,...(s.starPool||[])]) {
     const t=normal(tile);
     known[t]=(known[t]||0)+1;
     if(known[t]>4) throw Error('可见张数异常');
@@ -38,10 +38,16 @@ function preservedYaku(hand,groups,s) {
 }
 
 function threats(s) {
-  return s.rivers.map((_,seat)=>seat).filter(seat=>seat!==s.seat &&
-    (s.threats.includes(seat) || (s.openCounts[seat]>=3 && s.wall<=35)));
+  return s.rivers.map((_,seat)=>seat).filter(seat=>seat!==s.seat && !s.outSeats?.includes(seat) &&
+    (s.threats.includes(seat) || (s.openCounts[seat]>=3 && s.wall<=35) ||
+      s.openCounts[seat]>=2 && s.wall<=40 && (s.eventRule==='dragon'&&s.dragonSeat===seat ||
+        s.eventRule==='comeback'&&coachEvents.multiple(s.scores[seat])>=3 || s.eventRule==='fate'&&s.fateCounts?.[seat]>=3)));
 }
 function leading(s) {
+  if(s.eventRule==='league'){
+    const sorted=s.scores.slice().sort((a,b)=>b-a);
+    if(s.scores[s.seat]>=sorted[1]&&s.scores[s.seat]-sorted[2]>=8000)return true;
+  }
   return s.scores[s.seat] - Math.max(...s.scores.filter((_,i)=>i!==s.seat)) >= 8000;
 }
 function safeFor(t,s,seat){
@@ -61,7 +67,7 @@ function tileCost(t,s) {
 function evaluate(hand,groups,s,known,discard) {
   const shape=shapeFor(hand,groups), distance=xiangting(shape);
   const open=groups.some(g=>!g.closed);
-  const param=scoring.hule_param({zhuangfeng:s.wind,menfeng:s.seatWind});
+  const param=coachEvents.scoreParams({...s,groups});
   const waits=[], ownRiver=s.rivers[s.seat].map(normal);
   const held={};
   for(const t of hand.concat(groups.flatMap(g=>g.tiles)).map(normal)) held[t]=(held[t]||0)+1;
@@ -79,7 +85,7 @@ function evaluate(hand,groups,s,known,discard) {
     outs+=left;
     if(distance!==0) continue;
     waits.push(t);
-    if(left && scoring.hule(shape,coreTile(t)+'+',param)?.hupai?.length) yakuOuts+=left;
+    if(left && !(coachEvents.spell(s,0,1)&&s.seatWind===0&&!open&&!s.riichi) && scoring.hule(shape,coreTile(t)+'+',param)?.hupai?.length) yakuOuts+=left;
   }
   const furiten=distance===0 && waits.some(t=>ownRiver.includes(t));
   const route=preservedYaku(hand,groups,s);
@@ -108,7 +114,7 @@ function rankDiscards(s,known=knownCounts(s)) {
   const candidates=pool.filter(o=>o.distance<=floor+(s.groups.some(g=>!g.closed)?1:0));
   for(const o of candidates) {
     Object.assign(o,evaluate(o.hand,s.groups,s,known,o.discard));
-    o.cost=tileCost(o.discard,s);
+    o.cost=tileCost(o.discard,s)+(s.eventRule==='fate'?2*coachEvents.markedLoss(s,o.discard):0);
     o.chant=s.chants?coachEvents.chantHan(coachEvents.projected(s,o.discard)):0;
     delete o.hand;
   }
@@ -206,7 +212,7 @@ function northBonus(s,seat){
   const n=s.kitaCounts?.[seat]||0;
   return s.players===3 && n?n*(1+tileCost('4z',s)):0;
 }
-importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','s42.js','plan.js','archive-store.js');
+importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','plan.js','archive-store.js');
 function eventCandidates(s){
   const items=ruleCandidates(s);
   if(items.length<2)return items;
@@ -227,7 +233,8 @@ chrome.runtime.onInstalled?.addListener(async()=>{
 });
 function decisionReply(s,items,preferred,start,source){
   const rulePass=!preferred && s.kind==='kan' && s.selfKans?.length>0;
-  let engine=source||(s.eventRule?'活动规则 · '+coachEvents.names[s.eventRule]:s.players===3?'三麻规则':preferred?'本机 S42':rulePass?'本机规则':'训练模型 V1');
+  let engine=source||(s.eventRule&&!coachEvents.ordinary(s.eventRule)?'活动规则 · '+coachEvents.names[s.eventRule]:s.players===3?'三麻规则':preferred?'本机 S42':rulePass?'本机规则':'训练模型 V1');
+  if(eventTurns.custom(s))return eventTurns.reply(s,preferred?.eventPick||items[0],engine);
   let localDiscard=null;
   if(!preferred && canExtractNorth(s)){
     let extract=s.riichi && s.lastDraw==='4z';
@@ -302,26 +309,54 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
         source:!profile?'本机建议可用，正在重连订阅组件':ok?'四麻模型已连接':'本机快速建议可用',retry:!profile};
     })().then(reply,()=>reply({model:'打点教练 '+chrome.runtime.getManifest().version,source:'本机快速建议可用，正在重连',retry:true}));return true;
   }
-  if(!['rank','call','kan','kita','guide'].includes(s?.kind) || ![3,4].includes(s.players) || !Array.isArray(s.hand) || s.hand.length>14 ||
+  if(!['rank','call','kan','kita','guide',...Object.keys(coachEvents.phases)].includes(s?.kind) || ![3,4].includes(s.players) || !Array.isArray(s.hand) || s.hand.length>(s.kind==='give'?17:14) ||
      !Array.isArray(s.visible) || s.visible.length>144) return;
   if(s.kind==='kita' && !canExtractNorth(s))return;
   try {
     const start=performance.now();
     if(sender?.tab && Date.now()-planStatusAt>15000)void lookupPlan().catch(()=>{});
     const history=s.history;delete s.history;delete s.chants;
-    if(s.eventRule && (!coachEvents.special(s.eventRule)||s.players!==4)){reply({note:'请选择受支持的四人活动'});return;}
+    if(s.eventRule&&!coachEvents.allowed(s.eventRule,s.players)){reply({note:'请选择与桌上人数一致的玩法'});return;}
+    if(s.outSeats?.includes(s.seat)){reply({note:'本小局已和，等待其他玩家'});return;}
+    if(s.eventRule==='dragon'&&!Number.isInteger(s.dragonSeat)){reply({note:'等待本巡公开的目玉标记'});return;}
+    if(s.eventRule==='arcana'&&!coachEvents.cards(s.spellCode||0).every(n=>n>=1&&n<=5)){reply({note:'等待桌面三张规则卡'});return;}
+    if(s.eventRule==='fate'&&!s.fateCounts){reply({note:'等待已公开的命运牌'});return;}
+    if(['opened','mirror'].includes(s.eventRule)&&!s.openTiles){reply({note:'等待牌桌同步公开手牌'});return;}
+    if(s.eventRule==='blood'){
+      if(s.hand.some(t=>!/^[1-9][mps]$/.test(t))||s.indicators.length){reply({note:'当前牌桌与赤羽的牌组不符，请核对玩法'});return;}
+      s.allowReach=false;s.furiten=false;s.threats=[];
+    }
     if(history?.events?.length>0 && history.events.length<=256){
       s.passedRiichi=passedAfterRiichi(history,s.players);
       if(s.eventRule==='chant')s.chants=coachEvents.chants(history,s.players);
+      if(s.riichi&&s.eventRule){
+        const ri=history.events.findIndex(e=>e.move.seat===s.seat&&e.move.reach);
+        if(ri>=0){
+          const after=history.events.slice(ri+1);
+          s.afterReachCuts=after.filter(e=>e.move.seat===s.seat&&['discard','hidden_discard'].includes(e.move.type)).length;
+          s.publicIppatsu=s.afterReachCuts<(coachEvents.spell(s,1,2)?3:1)&&
+            !after.some(e=>['chi','pon','daiminkan','ankan','kakan','partial_win'].includes(e.move.type));
+        }
+      }
     }
     if(s.eventRule==='chant' && !s.chants){reply({note:'等待咏唱牌河同步'});return;}
-    if(s.kind==='guide'){reply({guide:tableGuide(s,null)});return;}
+    if(s.kind==='guide'){
+      if(s.display==='win'&&s.eventRule){
+        const win=eventTurns.actualWin(s);
+        if(win){reply({guide:{situation:'持点 '+s.scores[s.seat],main:'确认桌面的'+s.win+'按钮',lesson:win.names,
+          high:'按已公开牌估算 '+win.points+' 点，里宝、本场、供托另计。',eventLine:coachEvents.situation(s),opponents:opponentGuide(s)}});return;}
+      }
+      if(['blood','wild'].includes(s.eventRule)){reply({guide:{situation:'持点 '+s.scores[s.seat],lesson:coachEvents.situation(s),main:'等待牌桌操作',high:'',opponents:opponentGuide(s)}});return;}
+      reply({guide:tableGuide(s,null)});return;
+    }
     const regular=s.kind==='rank'||s.kind==='call';
-    const items=regular?(s.eventRule?eventCandidates(s):s.players===4?trainedPolicy(s):ruleCandidates(s)):[];
+    const distinctive=s.eventRule&&!coachEvents.ordinary(s.eventRule);
+    const items=eventTurns.custom(s)?eventTurns.options(s):regular?(distinctive?eventCandidates(s):s.players===4?trainedPolicy(s):ruleCandidates(s)):[];
+    if(eventTurns.custom(s)&&!items.length){reply({note:'等待与本场规则匹配的公开操作'});return;}
     if(planPipe.state?.enabled){
       prepareCloud(s,items,history,start,sender).then(reply,()=>reply(decisionReply(s,items,null,start)));return true;
     }
-    if(s.players===4 && !s.eventRule && history){
+    if(s.players===4 && !distinctive && history){
       const options=modelOptions(s,items);
       const budget=Math.min(200,Math.max(0,(s.modelWaitMs??200)-(performance.now()-start)));
       s42Native.ask({kind:s.kind,round:history,seat:s.seat,hand:s.hand,step:s.step,options},budget).then(answer=>{

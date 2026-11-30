@@ -139,6 +139,7 @@ return class Shoupai {
         shoupai._fulou = this._fulou.concat();
         shoupai._zimo  = this._zimo;
         shoupai._lizhi = this._lizhi;
+        if(this._coachJoker)shoupai._coachJoker=true;
 
         return shoupai;
     }
@@ -181,10 +182,10 @@ return class Shoupai {
             if (! Shoupai.valid_pai(p))             throw new Error(p);
             let s = p[0], n = +p[1];
             let bingpai = this._bingpai[s];
-            if (bingpai[n] == 4)                    throw new Error([this, p]);
+            if (bingpai[n] == 4 && !this._coachJoker) throw new Error([this, p]);
             bingpai[n]++;
             if (n == 0) {
-                if (bingpai[5] == 4)                throw new Error([this, p]);
+                if (bingpai[5] == 4 && !this._coachJoker) throw new Error([this, p]);
                 bingpai[5]++;
             }
             this._zimo = s+n;
@@ -1229,6 +1230,31 @@ function get_defen(fu, hupai, rongpai, param) {
     };
 }
 
+function localAwards(mianzi,h,ctx,rongpai,param) {
+    const wins=[],add=(name,fanshu)=>wins.push({name,fanshu});
+    const groups=mianzi.map(m=>m.replace(/[^mpsz0-9]/g,'').replace(/0/g,'5'));
+    const suits=groups.map(m=>m[0]),digits=groups.flatMap(m=>m.slice(1).split('').map(n=>n+m[0]));
+    const same=suits.every(s=>s===suits[0]),suit=suits[0];
+    if(h.menqian && same && digits.length===14){
+        const faces=suit==='z'?'1234567':'2345678';
+        if([...faces].every(n=>digits.filter(t=>t===n+suit).length===2))
+            add(({m:'大数邻',p:'大车轮',s:'大竹林',z:'大七星'})[suit],suit==='z'?'**':'*');
+    }
+    if(ctx.beforeFirstDraw && rongpai && h.menfeng!==0)add('人和','*');
+    if(param.hupai.lizhi===2 && param.hupai.haidi)add('石上三年','*');
+    if(ctx.riichiDiscard && rongpai)add('燕返',1);
+    if(ctx.afterKanDiscard && rongpai)add('杠振',1);
+    if(ctx.open===4)add('十二落抬',1);
+    if(['m','p','s'].every(s=>suits.includes(s))&&digits.some(t=>/^[1-4]z$/.test(t))&&digits.some(t=>/^[5-7]z$/.test(t)))add('五门齐',2);
+    if(['m','p','s'].some(s=>[1,2,3,4,5,6,7].some(n=>h.kezi[s][n]&&h.kezi[s][n+1]&&h.kezi[s][n+2])))add('三连刻',2);
+    const seq=groups.filter(m=>m.length===4&&m[1]!==m[2]);
+    if(seq.some(m=>seq.filter(a=>a===m).length>=3))add('一色三同顺',h.menqian?3:2);
+    const won=rongpai?rongpai.slice(0,2):ctx.winTile;
+    if(param.hupai.haidi===1&&won==='p1')add('一筒摸月',5);
+    if(param.hupai.haidi===2&&won==='p9')add('九筒捞鱼',5);
+    return wins;
+}
+
 function hule(shoupai, rongpai, param) {
 
     if (rongpai) {
@@ -1247,6 +1273,22 @@ function hule(shoupai, rongpai, param) {
         let hudi  = get_hudi(mianzi, param.zhuangfeng, param.menfeng,
                              param.rule);
         let hupai = get_hupai(mianzi, hudi, pre_hupai, post_hupai, param.rule);
+        if(param.localYaku){
+            const extra=localAwards(mianzi,hudi,{...param.localYaku,winTile:shoupai._zimo},rongpai,param);
+            const limits=extra.filter(y=>typeof y.fanshu==='string');
+            if(limits.length){
+                let existing=hupai.filter(y=>typeof y.fanshu==='string');
+                if(limits.some(y=>y.name==='大七星'))existing=existing.filter(y=>y.name!=='字一色');
+                if(limits.some(y=>y.name==='人和'))existing=existing.filter(y=>y.name!=='地和');
+                hupai=existing.concat(limits);
+            }else if(extra.length&&!hupai.some(y=>typeof y.fanshu==='string')){
+                if(!hupai.length)hupai=post_hupai.slice();
+                if(extra.some(y=>y.name==='一色三同顺'))hupai=hupai.filter(y=>y.name!=='一盃口');
+                if(extra.some(y=>y.name==='一筒摸月'||y.name==='九筒捞鱼'))hupai=hupai.filter(y=>!['海底摸月','河底撈魚'].includes(y.name));
+                hupai=hupai.concat(extra);
+            }
+        }
+        if(param.tripleSimples)hupai=hupai.map(y=>y.name==='断幺九'?{...y,fanshu:3}:y);
         let rv    = get_defen(hudi.fu, hupai, rongpai, param);
 
         if (! max || rv.defen > max.defen

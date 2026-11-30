@@ -55,12 +55,15 @@ function loadedReceipt(sender){
   if(surface)void planPipe.rpc({kind:'plan-loaded',surface,version:chrome.runtime.getManifest().version,extension:chrome.runtime.id},1000);
 }
 function cloudMenu(s,items,options){
+  if(eventTurns.custom(s))return new Map(items.map(c=>[c.key,{key:c.key}]));
   const menu=new Map(),byKey=new Map(items.map(c=>[c.key,c]));
   function cut(verb,c,reach=false){
     const action=verb+' '+c.tile,options=coachEvents.origins(s,c.tile);
     const entry=reach?{key:c.key,reach}:{key:c.key};
     menu.set(action,options.length?{...entry,origin:options[0]}:entry);
     if(options.length===2)menu.set(action+' held',{...entry,origin:'held'});
+    if(reach&&s.eventRule==='stake')for(const bet of coachEvents.bets(s).filter(n=>n>1000))menu.set(action+' bet'+bet,{...entry,bet});
+    if(s.eventRule==='night'&&s.scores[s.seat]>=(reach?2000:1000))menu.set(action+' hidden',{...entry,hide:true});
   }
   for(const opt of options){
     const c=byKey.get(opt.key);
@@ -127,13 +130,22 @@ function decisionEvidence(s,items,menu){
     const origins=c.type===1?coachEvents.origins(s,c.tile):[];
     for(const [i,origin] of (origins.length?origins:[null]).entries()){
       const value=!origin && c.ready || readyValue(hand,c.groups,s,known,out,origin);
-      for(const plan of [value,value.alternative].filter(Boolean)){
-        const label=(plan.reach && c.type===1?'riichi '+c.tile:action)+(i===1?' held':'');
+      for(const plan of value.plans||[value,value.alternative].filter(Boolean)){
+        const label=(plan.reach && c.type===1?'riichi '+c.tile:action)+(i===1?' held':'')+
+          (s.eventRule==='stake'&&plan.reach&&c.type===1&&plan.bet>1000?' bet'+plan.bet:'');
         if(!menu.has(label))continue;
         const scores=plan.wins.filter(w=>w.ron>0).map(w=>w.ron);
         const limit=s.seatWind===0?12000:8000;
         const bigOuts=plan.wins.reduce((n,w)=>n+(w.ron>=limit?w.left:0),0);
-        waits.push([label,plan.ronOuts,scores.length?Math.min(...scores):0,scores.length?Math.max(...scores):0,Math.round(plan.mean),bigOuts]);
+        waits.push([label,plan.ronOuts,scores.length?Math.min(...scores):0,Math.max(0,...plan.wins.map(w=>w.ronMax??w.ron)),Math.round(plan.mean),bigOuts]);
+      }
+    }
+    if(s.eventRule==='night'&&c.type===1){
+      const hidden=readyValue(hand,c.groups,s,known,out,null,true);
+      for(const p of hidden.plans){
+        const label=(p.reach?'riichi ':'discard ')+out+' hidden';if(!menu.has(label))continue;
+        const pts=p.wins.filter(w=>w.ron>0).map(w=>w.ron),limit=s.seatWind===0?12000:8000;
+        waits.push([label,p.ronOuts,pts.length?Math.min(...pts):0,Math.max(0,...pts),Math.round(p.mean),p.wins.reduce((n,w)=>n+(w.ron>=limit?w.left:0),0)]);
       }
     }
   }
@@ -144,31 +156,34 @@ function cloudBoard(s,items,menu,history){
   const melds=s.tableMelds||Array.from({length:s.players},(_,i)=>i===s.seat?s.groups:[]);
   const last=history?.events?.at(-1)?.move;
   const opponents=threats(s);
-  const north=canExtractNorth(s)?afterNorth(s):null;
+  const north=canExtractNorth(s)?afterNorth(s):null,custom=eventTurns.custom(s);
+  const eventContext={};
+  if(s.eventRule)for(const key of ['dragonSeat','outSeats','starPool','openTiles','fateCounts','gaps','burstState','spellCode','returnGroups','wild','reachBet','doubleReach','afterReachCuts'])
+    if(s[key]!==undefined)eventContext[key]=s[key];
   const chants=s.chants,calledRiver=chants && last?.type==='discard' && s.kind==='call'?
     coachEvents.chants({...history,events:history.events.slice(0,-1)},s.players)?.[last.seat]:null;
   return {players:s.players,seat:s.seat,seatWind:s.seatWind,roundWind:s.wind,handNo:(s.seat-s.seatWind+s.players)%s.players+1,
     honba:s.honba||0,sticks:s.sticks||0,remaining:s.wall,scores:s.scores,hand:s.hand,doraIndicators:s.indicators,
     rivers:s.rivers,melds:melds.map(r=>r.map(g=>({tiles:g.tiles,closed:!!g.closed}))),
     riichi:s.threats,passedAfterRiichi:s.passedRiichi||Array.from({length:s.players},()=>[]),furiten:!!s.furiten,offered:s.tile||null,drawn:s.lastDraw||null,
-    ...(s.eventRule?{eventRule:s.eventRule}:{}),...(chants?{chantRows:chants,
+    ...(s.eventRule?{eventRule:s.eventRule,eventContext}:{}),...(custom?{eventPhase:s.kind,eventMoves:items.map(c=>[c.key,c.d,c.outs,c.score])}:{}),...(chants?{chantRows:chants,
       chantCutHan:[1,2].map(n=>coachEvents.chantHan(coachEvents.advance(chants[s.seat],n))),
       ...(calledRiver?{chantAfterClaim:calledRiver}:{})}:{}),
     ...(s.players===3?{kitaCounts:s.kitaCounts}:{}),...(north?{afterKita:[north.distance,north.outs]}:{}),
     fromSeat:s.kind==='call' && last?.type==='discard'?last.seat:null,
     efficiency:items.filter(c=>c.type===1).map(c=>[c.tile,c.metrics.distance,c.metrics.outs,c.metrics.yakuOuts,
       tileCost(c.tile,s),opponents.filter(i=>safeFor(c.tile,s,i)),!!c.metrics.furiten]),
-    ...decisionEvidence(s,items,menu),choices:[...menu.keys()].sort()};
+    ...(custom?{calls:[],waits:[]}:decisionEvidence(s,items,menu)),choices:[...menu.keys()].sort()};
 }
 function ownerOf(sender){return [sender.tab?.id,sender.frameId,sender.documentId||''].join('/');}
 const tileSetKey=tiles=>[...tiles].sort().join(',');
 const meldKey=groups=>groups.map(g=>[!!g.closed,tileSetKey(g.tiles)]);
 function publicPosition(s){
-  return JSON.stringify([s.eventRule,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
+  return JSON.stringify([s.eventRule,s.dragonSeat,s.outSeats,s.starPool,s.openTiles,s.fateCounts,s.spellCode,s.burstState,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
     s.rivers,s.threats,s.passedRiichi,!!s.riichi,!!s.furiten,s.kitaCounts,s.tableMelds?.map((g,i)=>i===s.seat?null:meldKey(g))]);
 }
 function rememberMeld(t,pick,receipt){
-  if(t.s.kind!=='call' || t.s.eventRule==='chant')return;
+  if(t.s.kind!=='call' || t.s.eventRule&&!['eclipse','fever'].includes(t.s.eventRule))return;
   meldPlans.delete(t.owner);
   if(!receipt.reported || ![2,3].includes(pick?.type))return;
   const offer=t.history.events.at(-1)?.move;
@@ -233,7 +248,7 @@ async function prepareCloud(s,items,history,start,sender){
   const ticket=cloudTicket(s,items,options,synced,start,owner);
   const budget=Math.min(90,Math.max(0,(s.modelWaitMs??0)-(performance.now()-start)));
   let preferred=null;
-  if(s.players===4 && !s.eventRule && synced && s.cloudForeground===true && budget>=15 && options.length>1){
+  if(s.players===4 && (!s.eventRule||coachEvents.ordinary(s.eventRule)) && synced && s.cloudForeground===true && budget>=15 && options.length>1){
     const answer=await s42Native.ask({kind:s.kind,round:synced,seat:s.seat,hand:s.hand,step:s.step,options},budget).catch(()=>null);
     preferred=verifiedPick(s,items,answer,options);
   }

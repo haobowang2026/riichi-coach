@@ -46,6 +46,7 @@ const s42Native={warm:()=>s42Pipe.warm(7000),ask:(req,ms)=>s42Pipe.rpc(req,ms).t
 const modelTiles=[...tileTypes,'0m','0p','0s'];
 const mjTile=t=>('ESWNPFC'.includes(t) && t.length===1?('ESWNPFC'.indexOf(t)+1)+'z':t.endsWith('r')?'0'+t[1]:t);
 function modelOptions(s,items){
+  if(eventTurns.custom(s))return items.map(c=>({key:c.key,event:true}));
   const options=[];
   for(const c of items){
     let code;
@@ -73,6 +74,7 @@ function modelOptions(s,items){
 }
 function verifiedPick(s,items,result,options){
   if(!result || !options.some(o=>o.key===result.key))return null;
+  if(eventTurns.custom(s)){const eventPick=items.find(c=>c.key===result.key);return eventPick?{eventPick}:null;}
   const kan=options.find(o=>o.key===result.key && o.type);
   if(kan)return {selfKan:{type:kan.type,tile:modelTiles[kan.tileCode]}};
   if(result.key==='skip-kan')return {skipKan:true};
@@ -94,13 +96,16 @@ function verifiedPick(s,items,result,options){
       pick.metrics=evaluate(afterMove(pick),pick.groups,s,knownCounts(s),follow);
     }
   }
-  return {pick,reach:!!result.reach};
+  if(result.bet && (s.eventRule!=='stake'||!result.reach||!coachEvents.bets(s).includes(result.bet)))return null;
+  if(result.hide && (s.eventRule!=='night'||pick.type!==1||s.scores[s.seat]<(result.reach?2000:1000)))return null;
+  return {pick,reach:!!result.reach,bet:result.bet,hide:!!result.hide};
 }
 function passedAfterRiichi(history,players){
   const active=new Set(),safe=Array.from({length:players},()=>new Set());
   const rows=history.events;
   for(let i=0;i<rows.length;i++){
     const m=rows[i].move;
+    if(m.type==='hidden_discard'&&m.reach){active.add(m.seat);continue;}
     // A discard at the tail can still be claimed. Only count resolved tiles.
     if(m.type!=='discard' || i===rows.length-1)continue;
     for(const seat of active)safe[seat].add(normal(m.tile));

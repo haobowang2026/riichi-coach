@@ -12,6 +12,13 @@ function opponentGuide(s){
     const wind=(s.seatWind+i)%s.players, gap=s.scores[seat]-s.scores[s.seat];
     const head=names[i]+(wind===0?'（庄）':'')+'　'+(gap>0?'领先你 '+gap:gap<0?'落后你 '+(-gap):'同点');
     const signs=[];
+    if(s.outSeats?.includes(seat)){results.push(head+' · 本小局已和，已退出收付');continue;}
+    if(s.openTiles?.[seat]?.length)signs.push('公开手牌 '+s.openTiles[seat].map(guideTile).join('、'));
+    if(s.eventRule==='fate'&&s.fateCounts)signs.push('和牌 ×'+(1+s.fateCounts[seat]));
+    if(s.eventRule==='comeback')signs.push('和牌 ×'+coachEvents.multiple(s.scores[seat]));
+    if(s.eventRule==='dragon' && s.dragonSeat===seat)signs.push('目玉标记 · 与其收付翻倍');
+    if(s.eventRule==='burst' && s.burstState?.[seat]?.[1])signs.push('已过载 · 放铳多计两番');
+    if(s.eventRule==='blood'&&s.gaps)signs.push('定缺'+coachSuits[s.gaps[seat]]);
     if(s.threats.includes(seat))signs.push('已立直');
     if(s.players===3 && s.kitaCounts?.[seat])signs.push('已拔北 '+s.kitaCounts[seat]+' 张');
     const suited=melds.filter(g=>g.tiles[0][1]!=='z'),suits=new Set(suited.map(g=>g.tiles[0][1]));
@@ -24,7 +31,7 @@ function opponentGuide(s){
     if(s.chants?.[seat])signs.push('牌河咏唱 +'+coachEvents.chantHan(s.chants[seat])+' 番');
     if(!signs.length && s.openCounts[seat])signs.push('已副露'+s.openCounts[seat]+'组');
     if(!signs.length)signs.push('待牌线索不足');
-    if(s.threats.includes(seat) || s.openCounts[seat]>=2){
+    if(s.eventRule!=='blood'&&(s.threats.includes(seat) || s.openCounts[seat]>=2)){
       const safe=[...new Set(s.hand.map(normal))].filter(t=>safeFor(t,s,seat));
       signs.push(safe.length?'对该家现物 '+safe.slice(-3).map(guideTile).join('、'):'手中未见该家现物');
     }
@@ -74,11 +81,13 @@ function scoreGoal(s,pos,ready){
   if(pos.protect)return '你有'+pos.gap+'点缓冲，有威胁时优先守位';
   if(pos.rank===1)return pos.gap?'优势只有'+pos.gap+'点，能快和就先扩大领先':'同点争先，先争有役听牌';
   if(ready?.ronOuts){
-    const points=ready.wins.map(w=>w.ron).filter(Boolean),min=Math.min(...points),max=Math.max(...points);
+    const points=ready.wins.map(w=>w.ron).filter(Boolean),min=Math.min(...points);
     const pot=1000*(s.sticks||0), honba=300*(s.honba||0);
     // Newly offered riichi sticks come from our own score and cancel on a win.
     if(min+honba+pot>pos.gap)return '按当前点差，荣和任一家就能超过现首位';
-    if(2*(max+honba)+pot>pos.gap)return '若直击现首位，'+(2*(min+honba)+pot>pos.gap?'当前打点够超过该家':'高打点的和张能超过该家');
+    const leader=s.scores.indexOf(Math.max(...s.scores));
+    const direct=ready.wins.map(w=>w.ronBySeat?.[leader]??w.ron).filter(Boolean);
+    if(direct.length&&2*(Math.max(...direct)+honba)+pot>pos.gap)return '若直击现首位，'+(2*(Math.min(...direct)+honba)+pot>pos.gap?'当前打点够超过该家':'高打点的和张能超过该家');
   }
   if(pos.rank>2 && pos.next<pos.gap)return '先追前一位还差'+pos.next+'点，再看能否争一';
   return pos.gap>=8000?'差距较大，进张相近时多留高番路线':'先争有役好形，避免一味等大牌';
@@ -183,7 +192,7 @@ function handGuide(s,advice,decision){
   if(defense)lesson=defense.lesson;
   const kan=selfKanGuide(s,known,base);
   if(kan)lesson=kan+' '+lesson;
-  let eventLine='';
+  let eventLine=coachEvents.situation(s);
   if(s.eventRule==='eclipse'){
     const b=coachEvents.doraCounts(hand.concat(groups.flatMap(g=>g.tiles)),s);
     eventLine='明宝 +'+2*b.dora+' 番，影牌 −'+b.shadow+' 番，赤宝 +'+b.red+' 番';
@@ -194,6 +203,14 @@ function handGuide(s,advice,decision){
     if(row)eventLine=(advice?.discard?'打后':'当前')+'最长手切 '+row[2]+' 张、摸切 '+row[3]+' 张，咏唱 +'+coachEvents.chantHan(row)+' 番';
   }
   if(decision?.value)high=decision.value.detail;
+  if(s.eventRule==='stake'&&ready?.plans?.length>1)high+='。'+ready.plans.filter(p=>p.reach).map(p=>p.bet+'点立直可荣和 '+(pointRange(p.wins,'ron')||'无活张')).join('，');
+  if(s.eventRule==='burst'&&ready?.wins.some(w=>w.burstTsumo))high+='。连摸效果持续期间自摸可收 '+pointRange(ready.wins,'burstTsumo')+'。';
+  if(s.eventRule==='fate'&&advice?.discard&&s.openTiles?.[s.seat]?.includes(advice.discard))
+    lesson=(coachEvents.markedLoss(s,advice.discard)?'此切法消耗一枚命运牌。':'先点击同面的普通牌，保留命运倍率。')+lesson;
+  if(s.eventRule==='arcana')lesson=coachEvents.cards(s.spellCode||0).map((id,i)=>coachEvents.spellHints[i][id-1]).filter(Boolean).join('。')+'。'+lesson;
+  if(s.eventRule==='mirror'&&advice?.used)lesson='同面牌可以选时，优先用已公开的透明牌副露，保留不透明牌。'+lesson;
+  if(s.eventRule==='night'&&advice?.hide)lesson='盖牌支出1000点。若被开牌，再按当时的4000点锁定成本决定。'+lesson;
+  if(s.eventRule==='vulture'&&s.threats.length)lesson+=' 放铳还会让和牌者获得下一局的强夺机会。';
   return {situation:situation+'。'+scoreGoal(s,pos,s.players===4?ready:null),lesson,main,high,eventLine,valueHint:decision?.value?.cue,opponents:opponentGuide(s),
     ...(defense?{defenseTile:defense.tile}:{})};
 }

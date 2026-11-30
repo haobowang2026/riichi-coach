@@ -6,6 +6,7 @@ using Microsoft.Web.WebView2.Core;
 
 internal static class SelfCheck {
     const string Panel="Array.from(document.querySelectorAll('div')).find(e=>e.shadowRoot?.querySelector('.grip'))?.shadowRoot";
+    static readonly string Version=typeof(SelfCheck).Assembly.GetName().Version.ToString(3);
     static async Task<string> WaitFor(CoreWebView2 core,string expr,string word,int milliseconds){
         var timer=Stopwatch.StartNew();string last="";
         do{
@@ -18,7 +19,7 @@ internal static class SelfCheck {
     }
     internal static async Task<object> Hall(CoreWebView2 core,CoreWebView2Environment env){
         core.Navigate(App.Hall);
-        string ready=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","S42 教练 1.8.0就绪",85000);
+        string ready=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","S42 教练 "+Version+"就绪",85000);
         await WaitFor(core,"(location.origin==='https://game.maj-soul.com' && document.querySelector('canvas') && !document.documentURI.startsWith('chrome-error:'))?'game canvas':''","game canvas",90000);
         return new {ok=true,webview=env.BrowserVersionString,origin=new Uri(core.Source).GetLeftPart(UriPartial.Authority),
             title=core.DocumentTitle,canvas=true,localEngine=ready};
@@ -32,7 +33,7 @@ internal static class SelfCheck {
                 e.Response=env.CreateWebResourceResponse(null,403,"Offline self-test","");
         };
         core.Navigate("https://"+site+"/fixture.html");
-        string ready=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","S42 教练 1.8.0就绪",45000);
+        string ready=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","S42 教练 "+Version+"就绪",45000);
         await core.ExecuteScriptAsync("window.coachTest.offer()");
         string tip=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent","建议打",7000);
         string source=await WaitFor(core,Panel+"?.querySelector('small')?.textContent","本机 S42",6500);
@@ -47,11 +48,13 @@ internal static class SelfCheck {
         if(archive==null)throw new IOException("赛后牌谱没有写入测试下载目录。");
         string report=Path.Combine(App.Data,"self-test.html");await App.MakeReport(archive,report,"auto");
         if(!File.ReadAllText(report).Contains("当时显示的提示"))throw new IOException("复盘报告生成失败。");
+        await core.ExecuteScriptAsync("void window.coachTest.activities()");
+        await WaitFor(core,"document.body?.dataset.activities","18/18",30000);
         core.Navigate(App.Settings);
         await WaitFor(core,"document.querySelector('#status')?.textContent","当前使用本机教练",12000);
         await core.ExecuteScriptAsync("chrome.runtime.sendMessage({kind:'plan-settings',action:'status'}).then(s=>document.body.dataset.coachTest=(!s?.error && s?.enabled===false && s?.sharing!==true && !s?.account)?'own-sign-in-required':'unexpected-state');void 0");
         await WaitFor(core,"document.body?.dataset.coachTest","own-sign-in-required",8500);
-        return new {ok=true,version="1.8.0",webview=env.BrowserVersionString,extension=App.ExtensionId,
-            localEngine=ready,action=tip,source=source,archiveWritten=true,reviewHtml=true,cloud="fresh user signed out"};
+        return new {ok=true,version=Version,webview=env.BrowserVersionString,extension=App.ExtensionId,
+            localEngine=ready,action=tip,source=source,archiveWritten=true,reviewHtml=true,eventRooms=18,cloud="fresh user signed out"};
     }
 }

@@ -221,6 +221,7 @@ function compareValueRoutes(s,items){
     const value=line.han+line.bonus;if(value<2)continue;
     const comparisons=comparable.filter(b=>{
       if(c===b)return false;
+      if(s.eventRule==='fate'&&c.type===1&&b.type===1&&coachEvents.markedLoss(s,c.tile)>coachEvents.markedLoss(s,b.tile))return false;
       if(c.type===1 && b.type===1 && tileCost(c.tile,s)-tileCost(b.tile,s)>=line.han)return false;
       if(s.chants && coachEvents.chantHan(coachEvents.projected(s,c.type===1?c.tile:c.follow))<
                      coachEvents.chantHan(coachEvents.projected(s,b.type===1?b.tile:b.follow)))return false;
@@ -239,7 +240,7 @@ function compareValueRoutes(s,items){
   if(!rivals.length)return null;
   const compare=rivals.slice().sort((a,b)=>b.metrics.outs-a.metrics.outs)[0];
   let forecast=null;
-  if(base===1 && s.kind==='rank' && s.players===4 && !s.furiten && s.eventRule!=='chant'){
+  if(base===1 && s.kind==='rank' && s.players===4 && !s.furiten && (!s.eventRule||['eclipse','fever','comeback'].includes(s.eventRule))){
     const deadline=performance.now()+42;
     const a=nextDrawValue(s,pick,known,deadline);
     const b=a&&nextDrawValue(s,compare,known,deadline);

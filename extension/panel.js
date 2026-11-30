@@ -5,7 +5,7 @@
   let parentObserver, paintGuide,onVisibleCloud=null,unrecorded=null,turnClock=null,clockLine,clockTimer=0;
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
   let lastChoice=null, lastRound=null, reviewText='';
-  let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect;
+  let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect,ruleInputs,manualRule=null;
   const recent=[];
   function attach() {
     const parent=document.fullscreenElement||document.documentElement;
@@ -25,9 +25,19 @@
     cue=root.querySelector('.cue');
     clockLine=root.querySelector('.turn-clock');
     ruleSelect=root.querySelector('.rule-select');
-    for(const [value,label] of Object.entries({'':'请选择活动','standard':'通常规则',...coachEvents.names,other:'其他活动（暂停建议）'})){
-      const option=new Option(label,value);option.disabled=!value;ruleSelect.add(option);
+    const blank=new Option('请选择活动','');blank.disabled=true;ruleSelect.add(blank);ruleSelect.add(new Option('通常规则','standard'));
+    for(const [label,ids] of [
+      ['换牌与选摸',['asura','blood','wild','stars','vulture']],
+      ['明牌与暗牌',['opened','mirror','night','fate']],
+      ['宝牌与打点',['eclipse','fever','dragon','comeback','stake']],
+      ['其他特殊规则',['chant','burst','arcana','ancient']],
+      ['历史活动 · 通常计分',['trial','league','summer']]]){
+      const group=document.createElement('optgroup');group.label=label;
+      ids.forEach(id=>group.append(new Option(coachEvents.names[id],id)));ruleSelect.append(group);
     }
+    ruleSelect.add(new Option('其他活动（暂停建议）','other'));
+    ruleInputs=document.createElement('div');ruleInputs.className='rule-row';ruleInputs.hidden=true;
+    ruleSelect.closest('label').after(ruleInputs);
     ruleSelect.onchange=()=>{
       if(coachJournal.selectRule(ruleSelect.value) && latestTable && latestHandKey===(coachJournal.cursor(latestState)?.key||null))void showTable(latestTable);
       syncRuleUI();
@@ -37,10 +47,29 @@
   }
   function syncRuleUI(){
     if(!ruleSelect)return;
-    ruleSelect.disabled=coachJournal.players()===3;
-    ruleSelect.value=coachJournal.selection()||(coachJournal.needsRule()?'':'standard');
+    const players=coachJournal.players();
+    for(const op of ruleSelect.options)op.disabled=!op.value||!!players&&coachEvents.special(op.value)&&!coachEvents.allowed(op.value,players);
+    const rule=coachJournal.selection();ruleSelect.value=rule||(coachJournal.needsRule()?'':'standard');
+    const s=latestState;
+    const need=s&&Number.isInteger(s.seat)&&(rule==='dragon'&&!Number.isInteger(s.dragonSeat)||
+      rule==='arcana'&&!coachEvents.cards(s.spellCode||0).every(n=>n>=1&&n<=5));
+    ruleInputs.hidden=!need;if(!need){ruleInputs.replaceChildren();delete ruleInputs.dataset.key;return;}
+    const key=JSON.stringify([rule,latestHandKey,s.roundNumber,rule==='dragon'?s.step:0]);
+    if(ruleInputs.dataset.key===key)return;
+    ruleInputs.dataset.key=key;ruleInputs.replaceChildren();manualRule={key,values:[]};
+    const lists=rule==='dragon'?[['自己','下家','对家','上家']]:coachEvents.spells;
+    lists.forEach((names,i)=>{
+      const input=document.createElement('select'),label=rule==='dragon'?'本巡龙标':['庄家卡','机会卡','命运卡'][i];
+      input.setAttribute('aria-label',label);input.add(new Option(label,''));
+      names.forEach((n,k)=>input.add(new Option(n,String(k+1))));ruleInputs.append(input);
+      input.onchange=()=>{
+        if(manualRule?.key!==key)return;
+        manualRule.values=Array.from(ruleInputs.querySelectorAll('select'),el=>Number(el.value));
+        if(latestTable)void showTable(latestTable);
+      };
+    });
   }
-  document.addEventListener('local-riichi-rule-ended-v1',()=>{latestTable=null;syncRuleUI();});
+  document.addEventListener('local-riichi-rule-ended-v1',()=>{latestTable=null;latestState=null;manualRule=null;syncRuleUI();});
   const render=(main, sub='', summary='',guard=false)=>{
     mount();
     title.textContent=main; detail.textContent=[sub,syncNotice].filter(Boolean).join(' · ');
@@ -128,12 +157,13 @@
     chrome.runtime.sendMessage({kind:'coach-visible',cursor,display:{...display,at:Date.now()}}).catch(()=>{});
   }
   function actionText(a){
+    if(a.eventAction)return a.eventAction;
     if(a.kita)return 'kita';
     if(a.pass||a.skipKan||a.skipKita)return 'pass';
     if(a.selfKan)return (a.selfKan.type===4?'ankan ':'kakan ')+a.selfKan.tile;
     if(a.type===5)return 'daiminkan '+a.used.join(' ');
     if(a.type===2||a.type===3)return (a.type===2?'chi ':'pon ')+a.used.join(' ')+' then '+a.discard;
-    return a.discard?(a.reach?'riichi ':'discard ')+a.discard+(a.heldCopy?' held':''):null;
+    return a.discard?(a.reach?'riichi ':'discard ')+a.discard+(a.heldCopy?' held':'')+(a.bet>1000?' bet'+a.bet:'')+(a.hide?' hidden':''):null;
   }
   document.addEventListener('local-riichi-hand-v1',e=>{if(typeof e.detail==='string')void showTable(e.detail);});
   async function showTable(raw){
@@ -142,14 +172,23 @@
     if(!m || typeof m.status!=='string')return;
     if(!Number.isFinite(m.start)){m.start=performance.now();raw=JSON.stringify(m);}
     latestTable=raw;
-    syncRuleUI();
-    const selected=coachJournal.selection(),eventName=m.state?.players===4?coachEvents.names[selected]:'';
-    if(m.state){delete m.state.eventRule;if(eventName)m.state.eventRule=selected;}
+    const selected=coachJournal.selection(),eventName=coachEvents.allowed(selected,m.state?.players)?coachEvents.names[selected]:'';
+    latestState=m.state;latestHandKey=coachJournal.cursor(latestState)?.key||null;syncRuleUI();
+    if(m.state){
+      // Keep latestState as the original public observation. Official data
+      // immediately supersedes a manually confirmed, scoped display value.
+      m.state={...m.state};delete m.state.eventRule;if(eventName)m.state.eventRule=selected;
+      const vals=manualRule?.values;
+      if(!ruleInputs?.hidden && vals?.length&&vals.every(n=>n>0)){
+        if(selected==='dragon'&&vals.length===1)m.state.dragonSeat=(m.state.seat+vals[0]-1)%4;
+        if(selected==='arcana'&&vals.length===3)m.state.spellCode=vals[0]+100*vals[1]+10000*vals[2];
+      }
+    }
     tableStatus=m.status;
     const call=m.status==='call', win=m.status==='win', special=m.status==='kan'||m.status==='kita';
-    const decision=(call||win||special||m.status==='rank')&&m.state;
+    const phase=Object.hasOwn(coachEvents.phases,m.status);
+    const decision=(call||win||special||phase||m.status==='rank')&&m.state;
     const history=decision?currentHandHistory(m.state):null,cursor=decision?coachJournal.cursor(m.state):null;
-    latestState=m.state;latestHandKey=coachJournal.cursor(latestState)?.key||null;
     const key=decision?JSON.stringify([cursor?.key,selected,coachJournal.needsRule(),m.status,m.start,m.budget,m.baseMs,m.bankMs,m.tile,m.win,m.calls,m.selfKans,m.reach,m.state,history]):null;
     const note=m.resynced?(m.restoredClock?'重连已同步，时限以牌桌为准':'重连已同步'):'';
     // A repeated sync of the same observed offer keeps its original timer
@@ -167,16 +206,16 @@
     const specialText=[m.state?.canKita?'可拔北':'',kanText].filter(Boolean).join(' · ');
     const offer=choices.length?'可'+choices.join('／')+(m.tile?' '+tileName(m.tile):''):'';
     compareLast(m.state);
-    reset(call?offer:win?'建议'+m.win:special?specialText:m.status==='rank'?'计算中…':m.status,note);
+    reset(call?offer:win?'建议'+m.win:special?specialText:phase||m.status==='rank'?'计算中…':m.status,note);
     decisionKey=key;
     if(!m.state)paintGuide(null);
-    else if(!call && !special && m.status!=='rank' && !coachJournal.needsRule() && selected!=='other'){
+    else if(!call && !special && !phase && m.status!=='rank' && !coachJournal.needsRule() && selected!=='other'){
       const guideVersion=version;
-      chrome.runtime.sendMessage({...m.state,kind:'guide',history:currentHandHistory(m.state),display:win?'win':''}).then(res=>{
+      chrome.runtime.sendMessage({...m.state,kind:'guide',history:currentHandHistory(m.state),display:win?'win':'',win:m.win,tile:m.tile||m.state.tile}).then(res=>{
         if(stillCurrent(guideVersion))showGuide(res?.guide);
       }).catch(()=>{if(version===guideVersion)paintGuide(null);});
     }
-    if(!call && !win && !special && m.status!=='rank') return;
+    if(!call && !win && !special && !phase && m.status!=='rank') return;
     const token=version;
     // Keep the original countdown across tab changes. Without a reported
     // clock, the next table event or disconnect invalidates the offer.
@@ -190,12 +229,16 @@
       return;
     }
     if(coachJournal.needsRule()){
-      render('请选择本场玩法','开局亮了至少三张指示牌，请在下方选择牌桌的活动名称。');
+      render('请选择本场玩法',coachJournal.hint());
       return;
     }
     if(selected==='other'){
-      render('本场活动建议已暂停','当前支持宝牌双刃、宝牌狂热和咏唱之战。');return;
+      render('本场活动建议已暂停','可以从「本场玩法」选择牌桌显示的活动。');return;
     }
+    if(m.state.tableMode&&selected&&m.state.tableMode!==selected&&coachEvents.special(m.state.tableMode)){
+      render('请核对本场玩法','牌桌已公开「'+coachEvents.names[m.state.tableMode]+'」的状态，请按桌面选择。');return;
+    }
+    if(phase&&!coachEvents.phases[m.status].includes(selected)){render('请选择本场玩法','当前操作需要匹配牌桌的活动规则。');return;}
     if(special)render(specialText,'正在比较牌桌选项');
     if(call) render(offer,'正在比较鸣牌和跳过');
     const extras=[specialText,m.reach?'可立直':''].filter(Boolean).join(' · ');
@@ -214,6 +257,7 @@
       showGuide(result.guide);
       if(result.review)lastChoice={round:m.state.roundNumber,step:m.state.step,source:result.engine,origin:a.origin,review:result.review,seen:!document.hidden};
       const source=cloud?'':result.engine+' · '+elapsed+' ms';
+      if(a.eventAction){render(a.title,[a.note,source].filter(Boolean).join(' · '),badge);return;}
       if(a.kita){render('建议拔北',source,[badge,'补摸后再选弃牌'].filter(Boolean).join(' · '));return;}
       if(a.skipKita){render(m.selfKans?.length?'建议跳过拔北和杠':'建议跳过拔北',[specialText,source].filter(Boolean).join(' · '),badge);return;}
       if(a.selfKan){render('建议'+(a.selfKan.type===4?'暗杠 ':'加杠 ')+tileName(a.selfKan.tile),source,[badge,'先杠，再看岭上牌'].filter(Boolean).join(' · '));return;}
@@ -241,7 +285,7 @@
         if(m.state.scores[m.state.seat]<=8000)cues.push('余 '+m.state.scores[m.state.seat]+' 点');
       }
       if(m.selfKans?.length && (cloud||result.engine==='本机 S42'))cues.push('本巡不杠');
-      const action=a.reach?'建议立直 · 打 ':a.reach===false && m.reach?'建议默听 · 打 ':'建议打 ';
+      const action=a.reach?'建议'+(a.bet>1000?a.bet+'点':'')+'立直 · '+(a.hide?'暗打 ':'打 '):a.hide?'建议暗打 ':a.reach===false && m.reach?'建议默听 · 打 ':'建议打 ';
       const cut=a.origin==='drawn'?' · 摸切':a.heldCopy?' · 手切旧牌':a.origin==='held'?' · 手切':'';
       render(action+tileName(a.discard)+cut,details.join(' · '),cues.join(' · '),!!a.defense);
     }
@@ -251,7 +295,8 @@
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
       if(!cursor || !action)return;
       unrecorded={cursor,display:{phase,action,reason,eventRule:selected,
-        source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
+        ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
+        source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
         elapsedMs:Math.round(performance.now()-(m.receivedAt??m.start))}};
       recordVisible();
@@ -264,7 +309,7 @@
         planWaitMs:remaining,planExpiresAt:Date.now()+remaining,cloudForeground:!document.hidden});
       if(!stillCurrent(token)){release(result?.cloudTicket);return;}
       const waiting=result?.cloudTicket;
-      const first=eventName?'活动规则，可立即打':result?.engine==='本机 S42'?'本机 S42，可立即打':result?.engine==='本机打点策略'?'本机打点，可立即打':m.state.players===3?'三麻规则，可立即打':'本机暂选，可立即打';
+      const first=eventName&&!coachEvents.ordinary(selected)?'活动规则，可立即打':result?.engine==='本机 S42'?'本机 S42，可立即打':result?.engine==='本机打点策略'?'本机打点，可立即打':m.state.players===3?'三麻规则，可立即打':'本机暂选，可立即打';
       const label=waiting?first+' · 等云端':result?.cloudNote?'本机 · '+result.cloudNote:'';
       displayChoice(result,label,result?.cloudReceipt?'cloud':waiting?'pending':result?.cloudNote?'fallback':'local',
         result?.cloudReceipt?.fromStep!=null?'meld_follow':null);

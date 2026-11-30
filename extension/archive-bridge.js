@@ -3,14 +3,14 @@ const coachJournal=(() => {
   let round=null,cursor=null;
   const steps=new Map();
   const ruleKey='riichi-coach-match-rule-v1';
-  let chosen=null,lastHand=null,openingMarkers=null;
+  let chosen=null,lastHand=null,openingMarkers=null,needsVariant=false;
   try{
     const v=JSON.parse(sessionStorage.getItem(ruleKey));
     if(v && (['standard','other'].includes(v.rule)||coachEvents.special(v.rule)) && (v.hand===null||typeof v.hand==='string'))chosen=v;
   }catch{}
   function saveChoice(){try{if(chosen)sessionStorage.setItem(ruleKey,JSON.stringify(chosen));else sessionStorage.removeItem(ruleKey);}catch{}}
   function selectRule(rule){
-    if(rule!=='standard' && (rule!=='other'&&!coachEvents.special(rule)||lastHand?.players===3))return false;
+    if(!['standard','other'].includes(rule) && (!coachEvents.special(rule)||lastHand&&!coachEvents.allowed(rule,lastHand.players)))return false;
     chosen={rule,hand:lastHand?.key||null};saveChoice();return true;
   }
   function bindHand(h,r){
@@ -18,8 +18,8 @@ const coachJournal=(() => {
     if(h.key!==lastHand?.key){
       if(chosen?.hand && chosen.hand!==h.key &&
          (!lastHand || h.wind===0 && h.dealer===0 && h.honba===0 || h.players!==lastHand.players))chosen=null;
-      if(h.players!==4)chosen=null;
-      lastHand=h;openingMarkers=null;
+      if(h.players===3 && chosen && !coachEvents.allowed(chosen.rule,3))chosen=null;
+      lastHand=h;openingMarkers=null;needsVariant=false;
       if(chosen)chosen.hand=h.key;
       saveChoice();
     }
@@ -27,10 +27,16 @@ const coachJournal=(() => {
       openingMarkers=(r.markers||r.move.indicators||[]).length;
       if(openingMarkers===1 && ['eclipse','fever'].includes(chosen?.rule)){chosen=null;saveChoice();}
     }
+    if(!chosen && coachEvents.allowed(r.tableMode,h.players)){
+      chosen={rule:r.tableMode,hand:h.key,detected:true};saveChoice();
+    }else if(chosen?.detected && coachEvents.allowed(r.tableMode,h.players)&&r.tableMode!==chosen.rule){
+      chosen={rule:r.tableMode,hand:h.key,detected:true};saveChoice();
+    }
+    if(r.exchangeGame||r.shownGame)needsVariant=true;
   }
   function finishHand(key){
     if(!key||key!==lastHand?.key)return;
-    lastHand=null;chosen=null;openingMarkers=null;saveChoice();
+    lastHand=null;chosen=null;openingMarkers=null;needsVariant=false;saveChoice();
     document.dispatchEvent(new Event('local-riichi-rule-ended-v1'));
   }
   let session=crypto.randomUUID();
@@ -65,7 +71,8 @@ const coachJournal=(() => {
     return {wind:round.wind,dealer:round.dealer,honba:round.honba,events};
   }
   return {history,selectRule,selection:()=>chosen?.rule||'',players:()=>lastHand?.players,
-    needsRule:()=>lastHand?.players===4 && openingMarkers>=3 && !chosen,
+    needsRule:()=>lastHand?.players===4 && (openingMarkers>=3||needsVariant) && !chosen,
+    hint:()=>needsVariant?'牌桌启用了特殊配牌或换牌，请选择本场玩法。':'开局亮了至少三张指示牌，请选择本场玩法。',
     cursor:s=>s && cursor?.step===s.step && cursor.seat===s.seat && cursor.players===s.players?cursor:null};
 })();
 const currentHandHistory=coachJournal.history;

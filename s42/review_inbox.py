@@ -12,7 +12,10 @@ from review import TILES, act, np
 from record import tile
 from visible_state import read_model, call_parts, visible_steps
 
-EVENTS = {'eclipse': '宝牌双刃', 'fever': '宝牌狂热', 'chant': '咏唱之战', 'other': '其他活动'}
+EVENTS = {'eclipse': '宝牌双刃', 'fever': '宝牌狂热', 'chant': '咏唱之战', 'asura': '修罗之战', 'stars': '占星之战',
+          'dragon': '龙之目玉', 'stake': '背水之战', 'comeback': '下克上', 'blood': '赤羽之战', 'wild': '万象修罗',
+          'opened': '配牌明牌', 'mirror': '明镜之战', 'night': '暗夜之战', 'fate': '天命之战', 'arcana': '幻境传说',
+          'burst': '魂之一击', 'vulture': '强夺之战', 'ancient': '乱斗之间（古役场）', 'other': '其他活动'}
 
 def event_rule(rd):
     for row in rd['events']:

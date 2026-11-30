@@ -9,7 +9,7 @@
   let activeSocket = null;
   let round = null;
   let roundNumber = 0;
-  let lastAction=null, suspended=null, endedKey=null;
+  let lastAction=null, suspended=null, endedKey=null,matchSeat=null,previousOpening=null,restoreSeat=null;
   const retired=new WeakSet();
   const tell = (status, detail={}) => document.dispatchEvent(
     new CustomEvent(channel, {detail:JSON.stringify({status, ...detail})}));
@@ -76,19 +76,42 @@
     round.hand.splice(i,1);
   }
   function roundKey(f){
-    return JSON.stringify([first(f,1)||0,first(f,2)||0,first(f,3)||0,numbers(f,6),tiles(f,4),str(f,19)||str(f,12)||'']);
+    return JSON.stringify([first(f,1)||0,first(f,2)||0,first(f,3)||0,numbers(f,6),strings(f,4),str(f,19)||str(f,12)||'']);
+  }
+  function removeKnown(list,t){
+    if(!list)return;
+    const at=list.indexOf(t);if(at>=0)list.splice(at,1);
   }
   function action(name, step, f, start, publish) {
     if(name==='ActionNewRound') {
-      const hand=tiles(f,4), players=numbers(f,6).length;
-      requireValue([3,4].includes(players) && [13,14].includes(hand.length));
-      round={hand, players, step, key:roundKey(f),number:++roundNumber, melds:0, visible:[], seat:hand.length===14?(first(f,2)||0):null, riichi:false,
+      const dealt=strings(f,4),wild=dealt.includes('bd'),hand=dealt.filter(t=>t!=='bd'),players=numbers(f,6).length;
+      requireValue([3,4].includes(players) && [13,14].includes(dealt.length) && hand.length+Number(wild)===dealt.length && hand.every(t=>tilePattern.test(t)));
+      const handKey=roundKey(f),dealer=first(f,2)||0,wind=first(f,1)||0,honba=first(f,3)||0;
+      if(previousOpening!==handKey&&!wind&&!dealer&&!honba || matchSeat?.players!==players)matchSeat=null;
+      previousOpening=handKey;
+      round={hand, wild,players, step, key:handKey,number:++roundNumber, melds:0, visible:[], seat:dealt.length===14?dealer:restoreSeat??matchSeat?.seat??null, riichi:false,
         indicators:tiles(f,14), dealer:first(f,2)||0, wind:first(f,1)||0, honba:first(f,3)||0, sticks:first(f,8)||0,
         scores:numbers(f,6).map(v=>v|0), wall:first(f,13)??(players===3?54:69),
         rivers:Array.from({length:players},()=>[]), threats:[], groups:[],
         openCounts:Array(players).fill(0),tableMelds:Array.from({length:players},()=>[]),kitaCounts:Array(players).fill(0),
-        lastDraw:hand.length===14?hand[13]:null};
+        outSeats:[],starPool:[],starHeld:Array.from({length:players},()=>[]),exchangeOutside:[],
+        openTiles:Array.from({length:players},()=>[]),openMeld:Array(players).fill(0),burstState:Array.from({length:players},()=>[0,false]),secretOwn:[],pendingDark:null,transfers:[],
+        reachBets:Array(players).fill(0),beforeReach:Array(players).fill(null),doubleSeats:[],afterKanSeat:null,drawCounts:Array(players).fill(0),
+        lastDraw:dealt.length===14 && tilePattern.test(dealt[13])?dealt[13]:null};
       if(!round.indicators.length) round.indicators=tiles(f,5);
+      if(players===4 && f.has(26)){
+        const coefficients=numbers(fields(first(f,26)),1);
+        if(coefficients.length===4&&coefficients.every(n=>n>=1&&n<=4))round.mode='comeback';
+      }
+      if(wild)round.mode='wild';
+      if(round.seat!==null)matchSeat={players,seat:round.seat};
+      for(const msg of f.get(15)||[]){
+        const open=fields(msg),who=first(open,1)??0,faces=tiles(open,2),counts=numbers(open,3);
+        requireValue(who<players);
+        round.openTiles[who]=faces.flatMap((t,i)=>Array(counts.length===faces.length?Math.min(4,counts[i]):1).fill(t));
+        requireValue(round.openTiles[who].length<=14);
+      }
+      round.shown=round.openTiles.some(h=>h.length>0);
     } else {
       if(!round) return;
       if(step===round.step) return;
@@ -96,19 +119,35 @@
       round.step=step;
     }
     const seat=first(f,1)||0;
-    const operationField={ActionNewRound:7,ActionDealTile:4,ActionDiscardTile:4,
-      ActionChiPengGang:6,ActionAnGangAddGang:4,ActionBaBei:4}[name];
-    if(!operationField) {
-      stop(['ActionHule','ActionNoTile','ActionLiuJu'].includes(name) ?
+    const fieldCard=name==='ActionNewRound'?first(f,18):name==='ActionNewCard'?first(f,1):0;
+    if(fieldCard){round.mode='arcana';const old=round.spellCode||0;
+      round.spellCode=[1,100,10000].reduce((n,k)=>n+(Math.floor(fieldCard/k)%100||Math.floor(old/k)%100)*k,0);}
+    const burstField={ActionDealTile:12,ActionDiscardTile:26,ActionChiPengGang:14}[name];
+    if(burstField&&f.has(burstField)){
+      const info=fields(first(f,burstField)),who=first(info,1)??0;requireValue(who<4);
+      round.burstState[who]=[Math.min(6,first(info,2)||0),!!first(info,3)];round.mode='burst';
+    }
+    const dragonField={ActionNewRound:16,ActionDealTile:10,ActionDiscardTile:11,ActionChiPengGang:10,ActionAnGangAddGang:9}[name];
+    if(round.players===4 && dragonField && f.has(dragonField)){
+      const mark=first(fields(first(f,dragonField)),1)??0;
+      requireValue(Number.isInteger(mark)&&mark>=0&&mark<4);round.mode='dragon';round.dragonSeat=mark;
+    }
+    const operationField={ActionNewRound:7,ActionDealTile:4,ActionDiscardTile:4,ActionFillAwaitingTiles:3,ActionChangeTile:8,
+      ActionChiPengGang:6,ActionAnGangAddGang:4,ActionBaBei:4,ActionSelectGap:4,ActionRevealTile:7,
+      ActionUnveilTile:4,ActionLockTile:5,ActionTake:4}[name];
+    const midWin=name==='ActionHuleXueZhanMid';
+    const gangResult=name==='ActionGangResult'||name==='ActionGangResultEnd';
+    if(!operationField && !midWin && !gangResult && name!=='ActionNewCard' && name!=='ActionSubmit') {
+      stop(['ActionHule','ActionHuleXueZhanEnd','ActionNoTile','ActionLiuJu'].includes(name) ?
         '本局结束' : '暂不支持此事件，等待游戏同步',publish);
       return;
     }
-    const op=first(f,operationField);
-    let choices=[], blocked=[], calls=[], selfKans=[], reachTiles=[];
+    const op=operationField&&first(f,operationField);
+    let choices=[], blocked=[], calls=[], selfKans=[], reachTiles=[],exchangeOffer=false;
     const clock={start,budget:0};
     function ownSeat(s) {
       requireValue(s>=0 && s<round.players && (round.seat===null || round.seat===s));
-      round.seat=s;
+      round.seat=s;matchSeat={players:round.players,seat:s};
     }
     if(op) {
       const o=fields(op);
@@ -119,6 +158,7 @@
       for(const entry of o.get(2)||[]) {
         const choice=fields(entry), type=first(choice,1);
         choices.push(type);
+        if(name==='ActionNewRound' && (type===12 || tiles(choice,3).length===3))exchangeOffer=true;
         if(type===7) reachTiles=strings(choice,2).flatMap(c=>c.split('|')).filter(t=>tilePattern.test(t));
         if([2,3,5].includes(type) && (type!==2 || round.players===4))calls.push({type, combinations:strings(choice,2)});
         if(type===4 || type===6) selfKans.push({type, combinations:strings(choice,2)});
@@ -131,18 +171,102 @@
         }
       }
     }
-    if(name==='ActionDealTile') {
+    if(exchangeOffer)round.exchangeGame=true;
+    if(name==='ActionSelectGap'){
+      const gaps=numbers(f,1);requireValue(gaps.length===4&&gaps.every(x=>x>=0&&x<3));
+      round.gaps=gaps.map(i=>'pms'[i]);round.mode='blood';
+    }else if(gangResult){
+      round.mode='blood';
+      const raw=first(f,1);
+      if(raw){const g=fields(raw),balances=numbers(g,3);if(balances.length===4)round.scores=balances.map(v=>v|0);
+        if(g.has(4)){stop('本局结束',publish);return;}}
+    }else if(name==='ActionTake'){
+      round.mode='vulture';round.transfers=[];
+      for(const msg of f.get(1)||[]){
+        const x=fields(msg),to=first(x,1)??0,from=first(x,2)??0,n=first(x,3)??0,faces=tiles(x,4);
+        requireValue(to<4&&from<4&&to!==from&&n<=3&&(faces.length===n||!faces.length&&from!==round.seat&&to!==round.seat));
+        round.transfers.push({to,from,n,faces});
+        if(from===round.seat)faces.forEach(remove);
+        if(to===round.seat)round.hand.push(...faces);
+      }
+    }else if(name==='ActionSubmit'){
+      round.mode='vulture';
+      for(const msg of f.get(1)||[]){
+        const x=fields(msg),to=first(x,1)??0,targets=round.transfers.filter(t=>t.to===to);
+        const returned=x.get(2)||[];
+        for(let i=0;i<returned.length;i++){
+          const group=fields(returned[i]);
+          const from=returned.length===4?i:targets[i]?.from;
+          // Returned faces are private: only consume our own incoming/outgoing tiles.
+          if(to!==round.seat&&from!==round.seat)continue;
+          const faces=tiles(group,2);requireValue(faces.length===(first(group,1)||0));
+          if(to===round.seat)faces.forEach(remove);
+          if(from===round.seat)round.hand.push(...faces);
+        }
+      }
+      round.transfers=[];round.lastDraw=null;
+    }else if(name==='ActionRevealTile'||name==='ActionUnveilTile'||name==='ActionLockTile'){
+      round.mode='night';
+      const reveal=name==='ActionRevealTile',lock=name==='ActionLockTile',scores=numbers(f,reveal?5:2);
+      if(scores.length===4)round.scores=scores.map(v=>v|0);
+      if(f.has(reveal?6:3))round.sticks=first(f,reveal?6:3);
+      if(reveal){
+        round.pendingDark={seat,reach:!!(first(f,2)||first(f,3))};
+        if(seat===round.seat){const own=tiles(f,9)[0];requireValue(own);remove(own);round.secretOwn.push(own);round.lastDraw=null;}
+        if(round.pendingDark.reach){if(seat===round.seat)round.riichi=true;else if(!round.threats.includes(seat))round.threats.push(seat);}
+      }
+      if(lock){
+        const opened=(first(f,9)??0)===0;
+        if(opened){const t=tiles(f,4)[0];requireValue(t);
+          if(seat===round.seat)removeKnown(round.secretOwn,t);
+          round.visible.push(t);round.rivers[seat].push(t);}
+        round.pendingDark=null;
+      }
+    }else if(name==='ActionChangeTile'){
+      const outgoing=tiles(f,3),incoming=tiles(f,1);requireValue(outgoing.length===3 && incoming.length===3);
+      outgoing.forEach(remove);round.hand.push(...incoming);round.exchangeOutside=outgoing;
+      round.lastDraw=null;round.exchangeGame=true;
+      if(f.has(5))round.indicators=tiles(f,5);
+      if(op&&choices.length&&choices.every(t=>t>11))round.mode='blood';
+    }else if(midWin){
+      const scores=numbers(f,5);
+      requireValue(scores.length===4);round.scores=scores.map(v=>v|0);
+      for(const raw of f.get(1)||[]){
+        const won=first(fields(raw),1)??0;requireValue(won>=0&&won<4);
+        if(!round.outSeats.includes(won))round.outSeats.push(won);
+      }
+      round.threats=round.threats.filter(i=>!round.outSeats.includes(i));round.sticks=0;
+    }else if(name==='ActionFillAwaitingTiles'){
+      const table=tiles(f,1);requireValue(table.length>=1&&table.length<=3);
+      round.mode='stars';round.starPool=table;
+      if(f.has(2))round.wall=first(f,2);
+    }else if(name==='ActionDealTile') {
+      requireValue(seat<round.players);round.drawCounts[seat]++;
       if(f.has(3)) round.wall=first(f,3);
       const draw=tiles(f,2)[0];
-      if(draw) { ownSeat(seat); round.hand.push(draw); round.lastDraw=draw; }
+      if(round.mode==='stars' && round.starPool.length){
+        const index=first(f,11)??0,slot=round.starPool[index];
+        const picked=draw||slot;
+        requireValue(picked && round.starPool.includes(picked) && seat<round.players);
+        removeKnown(round.starPool,picked);
+        if(seat===round.seat){round.hand.push(picked);round.lastDraw=picked;}
+        else round.starHeld[seat].push(picked);
+      }else if(draw&&round.shown&&round.seat!==seat&&first(f,9)>0){
+        round.openTiles[seat].push(draw);
+      }else if(draw){ownSeat(seat);round.hand.push(draw);round.lastDraw=draw;if(round.shown&&first(f,9)>0)round.openTiles[seat].push(draw);}
       else requireValue(seat!==round.seat);
     } else if(name==='ActionDiscardTile') {
       const t=tiles(f,2)[0]; requireValue(t);
       if(seat===round.seat) {remove(t);round.lastDraw=null;}
+      else {removeKnown(round.starHeld[seat],t);removeKnown(round.exchangeOutside,t);}
+      if(round.shown && first(f,10)>0)removeKnown(round.openTiles[seat],t);
       round.visible.push(t);
       requireValue(seat<round.players);
       round.rivers[seat].push(t);
       if(first(f,3)||first(f,9)) {
+        round.beforeReach[seat]=round.scores[seat];
+        if(first(f,9))round.doubleSeats.push(seat);
+        if(first(f,27)>0)round.mode='stake';
         if(seat===round.seat) round.riichi=true;
         else if(!round.threats.includes(seat)) round.threats.push(seat);
       }
@@ -151,9 +275,15 @@
       requireValue([3,4].includes(called.length) && from.length===called.length);
       for(let i=0;i<called.length;i++) if(from[i]===seat) {
         if(seat===round.seat) remove(called[i]);
+        else {removeKnown(round.starHeld[seat],called[i]);removeKnown(round.exchangeOutside,called[i]);}
         round.visible.push(called[i]);
+        if(round.shown && (numbers(f,9)[i]>0 || round.mode==='opened')){
+          if(round.openTiles[seat].includes(called[i]))round.openMeld[seat]++;
+          removeKnown(round.openTiles[seat],called[i]);
+        }
       }
       round.openCounts[seat]++;
+      round.afterKanSeat=called.length===4?seat:null;
       round.tableMelds[seat].push({tiles:called.slice(),closed:false});
       if(seat===round.seat) {
         round.lastDraw=null;
@@ -163,6 +293,7 @@
     } else if(name==='ActionAnGangAddGang') {
       const t=tiles(f,3)[0], type=first(f,2);
       requireValue(t && [2,3].includes(type));
+      round.afterKanSeat=seat;
       if(type===3)round.tableMelds[seat].push({tiles:Array(4).fill(t),closed:true});
       else {
         const p=round.tableMelds[seat].find(g=>g.tiles.length===3 && g.tiles.every(x=>x.replace('0','5')===t.replace('0','5')));
@@ -183,6 +314,13 @@
         group.tiles.push(t);
       }
       round.visible.push(...Array(type===3 ? 4 : 1).fill(t));
+      if(round.shown)for(const face of round.openTiles[seat].slice()){
+        if(face.replace('0','5')!==t.replace('0','5'))continue;
+        removeKnown(round.openTiles[seat],face);round.openMeld[seat]++;if(type!==3)break;
+      }
+      if(seat!==round.seat)for(let i=0;i<(type===3?4:1);i++){
+        removeKnown(round.starHeld[seat],t);removeKnown(round.exchangeOutside,t);
+      }
     } else if(name==='ActionBaBei') {
       requireValue(round.players===3 && seat<round.players && round.kitaCounts.reduce((a,b)=>a+b,0)<4);
       if(seat===round.seat){remove('4z');round.lastDraw=null;}
@@ -191,12 +329,16 @@
     }
     const doraField={ActionDealTile:6,ActionDiscardTile:8,ActionAnGangAddGang:6,ActionBaBei:6}[name];
     if(doraField && f.has(doraField)) round.indicators=tiles(f,doraField);
-    if(name==='ActionDealTile' || name==='ActionChiPengGang'){
-      const accepted=first(f,5);
+    if(name==='ActionDealTile' || name==='ActionChiPengGang'||name==='ActionFillAwaitingTiles'||midWin){
+      const accepted=first(f,midWin?9:name==='ActionFillAwaitingTiles'?4:5);
       if(accepted){
         const info=fields(accepted), declarer=first(info,1)||0;
         if(!first(info,4) && declarer<round.players){
-          round.scores[declarer]=(first(info,2)||0)|0;
+          const balance=(first(info,2)||0)|0, paid=round.beforeReach[declarer]-balance;
+          if(round.beforeReach[declarer]!=null && [1000,5000,10000].includes(paid)){
+            round.reachBets[declarer]=paid;if(paid>1000)round.mode='stake';
+          }
+          if(!midWin)round.scores[declarer]=balance;
           if(info.has(3))round.sticks=first(info,3);
         }
       }
@@ -206,21 +348,47 @@
       if(scores.length===round.players)round.scores=scores.map(v=>v|0);
       if(f.has(isDiscard?14:12))round.sticks=first(f,isDiscard?14:12);
     }
-    const furitenField={ActionDiscardTile:6,ActionChiPengGang:7,ActionDealTile:7}[name];
+    const furitenField={ActionDiscardTile:6,ActionChiPengGang:7,ActionDealTile:7,ActionLockTile:6,ActionRevealTile:10}[name];
     if(furitenField)round.furiten=!!first(f,furitenField);
     const canKita=round.players===3 && choices.includes(11) && round.hand.includes('4z');
-    const state={hand:round.hand,melds:round.melds,groups:round.groups,visible:round.visible,
+    const state={hand:round.hand,melds:round.melds,groups:round.groups,visible:round.visible.concat(round.starHeld.flat(),round.exchangeOutside,round.secretOwn,
+      round.openTiles.flatMap((h,i)=>i===round.seat?[]:h)),
       indicators:round.indicators,players:round.players,blocked,seat:round.seat,
       seatWind:(round.seat-round.dealer+round.players)%round.players,wind:round.wind,
       scores:round.scores,rivers:round.rivers,threats:round.threats,riichi:round.riichi,
       allowReach:choices.includes(7),reachTiles,selfKans,furiten:!!round.furiten,honba:round.honba,sticks:round.sticks,
       openCounts:round.openCounts,tableMelds:round.tableMelds,wall:round.wall,lastDraw:round.lastDraw,
       ...(round.players===3?{canKita,kitaCounts:round.kitaCounts}:{}),
+      ...(round.mode?{tableMode:round.mode}:{}),...(Number.isInteger(round.dragonSeat)?{dragonSeat:round.dragonSeat}:{}),
+      ...(round.mode==='stars'?{starPool:round.starPool.slice()}:{}),
+      ...(round.shown?{openTiles:round.openTiles.map(h=>h.slice()),fateCounts:round.openTiles.map((h,i)=>h.length+round.openMeld[i])}:{}),
+      ...(round.spellCode?{spellCode:round.spellCode}:{}),...(round.wild?{wild:true}:{}),
+      ...(round.gaps?{gaps:round.gaps}:{}),...(round.mode==='burst'?{burstState:round.burstState.map(x=>x.slice())}:{}),
+      ...(round.transfers.length?{returnGroups:round.transfers.filter(x=>x.to===round.seat).map(x=>[x.from,x.n])}:{}),
+      ...(round.exchangeGame||round.outSeats.length?{outSeats:round.outSeats.slice(),exchangeGame:true}:{}),
+      ...(round.mode==='stake'||round.riichi?{reachBet:round.reachBets[round.seat]||0,doubleReach:round.doubleSeats.includes(round.seat)}:{}),
       roundNumber:round.number,step,played:name==='ActionDiscardTile' && seat===round.seat?tiles(f,2)[0]:null};
-    const tile=name==='ActionDiscardTile'?tiles(f,2)[0]:name==='ActionBaBei'?'4z':null;
+    const tile=name==='ActionDiscardTile'?tiles(f,2)[0]:name==='ActionLockTile' && (first(f,9)??0)===0?tiles(f,4)[0]:name==='ActionBaBei'?'4z':null;
     if(choices.includes(8)||choices.includes(9)) {
-      publish('win',{...clock,win:choices.includes(9)?'荣和':'自摸',tile,calls,selfKans,state}); return;
+      const ron=choices.includes(9);
+      state.winFacts={payer:ron?seat:null,riichiDiscard:name==='ActionDiscardTile'&&!!(first(f,3)||first(f,9)),
+        afterKanDiscard:name==='ActionDiscardTile'&&round.afterKanSeat===seat,
+        beforeFirstDraw:ron&&state.seatWind!==0&&!round.drawCounts[state.seat]&&!round.tableMelds.some(g=>g.length),
+        heaven:!ron&&state.seatWind===0&&name==='ActionNewRound',
+        earth:!ron&&state.seatWind!==0&&round.drawCounts[state.seat]===1&&!state.rivers[state.seat].length&&!round.outSeats.length&&!round.tableMelds.some(g=>g.length),
+        last:round.wall===0,kanDraw:!ron&&round.afterKanSeat===state.seat,robKan:ron&&name==='ActionAnGangAddGang'};
+      if(name==='ActionDiscardTile')round.afterKanSeat=null;
+      publish('win',{...clock,win:ron?'荣和':'自摸',tile:tile||(ron&&name==='ActionAnGangAddGang'?tiles(f,3)[0]:null),calls,selfKans,state}); return;
     }
+    if(name==='ActionDiscardTile')round.afterKanSeat=null;
+    if(round.outSeats.includes(round.seat)){publish('本小局已和，等待其他玩家',{state});return;}
+    if(exchangeOffer){publish('exchange',{...clock,state:{...state,kind:'exchange'}});return;}
+    if(name==='ActionFillAwaitingTiles'&&op&&choices.length){publish('star',{...clock,state:{...state,kind:'star'}});return;}
+    const stage=name==='ActionChangeTile'&&op&&choices.length&&choices.every(t=>t>11)?'gap':
+      name==='ActionTake'&&state.returnGroups?.length?'give':
+      name==='ActionRevealTile'&&seat!==round.seat?'unveil':
+      name==='ActionUnveilTile'&&round.pendingDark?.seat===round.seat?'lock':'';
+    if(stage && op && choices.length){publish(stage,{...clock,state:{...state,kind:stage}});return;}
     if(tile && calls.length) {
       publish('call',{...clock,tile,calls,state:{...state,kind:'call',tile,calls}});
       return;
@@ -231,7 +399,7 @@
     if(!choices.includes(1)||round.riichi) {
       publish(round.riichi?'已立直':'等待自己的出牌回合',{state}); return;
     }
-    requireValue(round.hand.length===14-3*round.melds);
+    requireValue(round.hand.length+Number(round.wild)===14-3*round.melds);
     publish('rank',{...clock,selfKans,reach:choices.includes(7),state:{...state,kind:'rank'}});
   }
   // Export an already completed four-player game opened in the official replay viewer.
@@ -280,7 +448,7 @@
     let move,finalScores=null,finished=false;
     if(kind==='ActionNewRound'){
       move={type:'start',hand:r.hand.slice(),scores:r.scores.slice(),sticks:r.sticks,indicators:r.indicators.slice()};
-    }else if(kind==='ActionDealTile')move={type:'draw',seat,tile:tiles(f,2)[0]||null};
+    }else if(kind==='ActionDealTile')move={type:'draw',seat,tile:seat===r.seat?tiles(f,2)[0]||r.lastDraw:null};
     else if(kind==='ActionDiscardTile')move={type:'discard',seat,tile:tiles(f,2)[0],drawn:!!first(f,5),reach:!!(first(f,3)||first(f,9))};
     else if(kind==='ActionChiPengGang')move={type:['chi','pon','daiminkan'][first(f,2)||0],seat,tiles:tiles(f,3),from:numbers(f,4)};
     else if(kind==='ActionAnGangAddGang'){
@@ -288,6 +456,24 @@
       const group=r.tableMelds[seat].find(g=>g.tiles.length===4 && g.tiles[0].replace('0','5')===tile.replace('0','5'));
       move={type,seat,tile,tiles:(seat===r.seat?r.groups.find(g=>g.tiles.length===4 && g.tiles[0].replace('0','5')===tile.replace('0','5')):group)?.tiles.slice()||[]};
     }else if(kind==='ActionBaBei')move={type:'kita',seat};
+    else if(kind==='ActionFillAwaitingTiles')move={type:'pool',tiles:r.starPool.slice()};
+    else if(kind==='ActionChangeTile')move={type:'exchange',incoming:tiles(f,1),outgoing:tiles(f,3)};
+    else if(kind==='ActionSelectGap')move={type:'gap',suits:r.gaps};
+    else if(kind==='ActionNewCard')move={type:'spell',code:r.spellCode};
+    else if(kind==='ActionTake'||kind==='ActionSubmit')move={type:kind==='ActionTake'?'take':'return',ownHand:r.hand.slice()};
+    else if(kind==='ActionRevealTile'||kind==='ActionUnveilTile'||kind==='ActionLockTile'){
+      const open=kind==='ActionLockTile'&&(first(f,9)??0)===0;
+      move={type:open?'discard':kind==='ActionRevealTile'?'hidden_discard':kind==='ActionUnveilTile'?'unveil':'lock',seat};
+      if(open)Object.assign(move,{tile:tiles(f,4)[0],drawn:false,reach:false});
+      if(kind==='ActionRevealTile')move.reach=!!(first(f,2)||first(f,3));
+    }else if(kind==='ActionHuleXueZhanMid'||kind==='ActionHuleXueZhanEnd'){
+      move={type:kind.endsWith('Mid')?'partial_win':'win',scores:signed(kind.endsWith('Mid')?5:4),delta:signed(3),
+        winners:(f.get(1)||[]).map(x=>{const h=fields(x);return {seat:first(h,1)??0,tsumo:!!first(h,6)}})};
+      if(kind.endsWith('End')&&f.has(6)){finalScores=numbers(fields(first(f,6)),1).map(n=>n|0);finished=finalScores.length===r.players;}
+    }else if(kind==='ActionGangResult'||kind==='ActionGangResultEnd'){
+      const g=fields(first(f,1));move={type:'kan_score',scores:numbers(g,3).map(n=>n|0)};
+      if(g.has(4)){finalScores=numbers(fields(first(g,4)),1).map(n=>n|0);finished=finalScores.length===r.players;}
+    }
     else if(kind==='ActionHule'){
       move={type:'win',scores:signed(5),delta:signed(3),winners:(f.get(1)||[]).map(raw=>{
         const h=fields(raw);return {seat:first(h,4)||0,tsumo:!!first(h,5),han:first(h,11)||0,fu:first(h,13)||0};
@@ -309,15 +495,24 @@
       }
     }else if(kind==='ActionNoTile' && first(f,4)){finished=true;finalScores=move.scores;}
     const record={step:entry.step,move,markers:r.indicators.slice()};
+    if(r.mode)record.tableMode=r.mode;
+    if(r.exchangeGame)record.exchangeGame=true;
+    if(r.shown)record.shownGame=true;
     const detail=output.detail;
-    if(['rank','call','win','kan','kita'].includes(output.status) && detail.state){
+    if(['rank','call','win','kan','kita','exchange','star','gap','give','unveil','lock'].includes(output.status) && detail.state){
       const s=detail.state;
       record.decision={kind:output.status,hand:s.hand.slice(),scores:s.scores.slice(),wall:s.wall,
         threats:s.threats.slice(),turn:(s.rivers[s.seat]?.length||0)+1,reach:!!(detail.reach||s.allowReach),
         tile:detail.tile||null,calls:detail.calls||[],selfKans:detail.selfKans||[],win:detail.win||null};
       if(Number.isFinite(detail.baseMs))record.decision.clock={baseMs:detail.baseMs,bankMs:detail.bankMs};
-      if(s.players===3)Object.assign(record.decision,{canKita:s.canKita,kitaCounts:s.kitaCounts.slice(),
-        riichi:s.riichi,furiten:s.furiten,reachTiles:s.reachTiles.slice()});
+      Object.assign(record.decision,{riichi:s.riichi,furiten:s.furiten,reachTiles:s.reachTiles.slice()});
+      if(s.players===3)Object.assign(record.decision,{canKita:s.canKita,kitaCounts:s.kitaCounts.slice()});
+      if(r.mode||r.exchangeGame||r.shown){
+        // Replays retain exactly the facts the acting seat could use, including
+        // public offers, never the private face of another seat's hidden discard.
+        for(const key of ['tableMode','starPool','dragonSeat','outSeats','openTiles','fateCounts','gaps','burstState','spellCode','returnGroups','wild','reachBet','doubleReach','lastDraw','visible','rivers','tableMelds','blocked','sticks'])
+          if(s[key]!==undefined)record.decision[key]=structuredClone(s[key]);
+      }
     }
     const hand={key:r.key,wind:r.wind,dealer:r.dealer,honba:r.honba,players:r.players,seat:r.seat};
     return {hand,record,finish:finished?{scores:finalScores?.length===r.players?finalScores:null,order:null}:null};
@@ -334,7 +529,7 @@
   }
   function sameSnapshot(snapshot,r){
     if(!snapshot || !r)return false;
-    const players=snapshot.get(9)||[], hand=tiles(snapshot,6);
+    const players=snapshot.get(9)||[], hand=strings(snapshot,6).filter(t=>t!=='bd');
     return players.length===r.players && (first(snapshot,1)||0)===r.wind &&
       (first(snapshot,2)||0)===r.dealer && (first(snapshot,3)||0)===r.honba &&
       first(snapshot,5)===r.wall && hand.slice().sort().join()===r.hand.slice().sort().join() &&
@@ -373,7 +568,7 @@
     }
     let startIndex,output=null,verifyTail=false;
     const recovered=[];
-    const previousRound=round;
+    const previousRound=round,previousSeat=matchSeat,previousKey=previousOpening;
     try{
       let entries=sync.entries;
       if(!entries.length){
@@ -386,6 +581,14 @@
       if(opening>=0){
         key=roundKey(fields(entries[opening].data));
         if(key===endedKey || (prior?.round.key===key && tail.step<prior.last.step))return;
+        // Operation menus in our own restore are addressed to the acting client.
+        // Recover that seat before replaying any private return/exchange for it.
+        for(const e of entries.slice(opening)){
+          const opNum={ActionNewRound:7,ActionDealTile:4,ActionDiscardTile:4,ActionChangeTile:8,ActionSelectGap:4,ActionTake:4,ActionFillAwaitingTiles:3,ActionChiPengGang:6,ActionAnGangAddGang:4}[e.name];
+          if(!opNum)continue;
+          const owned=first(fields(e.data),opNum);
+          if(owned){restoreSeat=first(fields(owned),1)??0;break;}
+        }
         startIndex=opening;round=null;
       }else{
         // A partial history on a new connection needs an overlapping action
@@ -436,9 +639,9 @@
       if(recovered.length)archive({rows:recovered});
       tell(output.status,detail);
     }catch{
-      round=previousRound;
+      round=previousRound;matchSeat=previousSeat;previousOpening=previousKey;
       if(socket===activeSocket || !activeSocket)suspend('同步记录暂不完整，等待游戏同步');
-    }
+    }finally{restoreSeat=null;}
   }
   function receive(socket, bytes, start) {
     if(retired.has(socket))return;
@@ -459,7 +662,7 @@
       const n=players.length;
       if(![3,4].includes(n) || new Set(players.map(p=>p.seat)).size!==n || players.some(p=>p.seat<0 || p.seat>=n))return;
       const scores=Array(n);for(const p of players)scores[p.seat]=p.points;
-      archive({settlement:{handKey,scores,order:players.map(p=>p.seat)}});return;
+      matchSeat=null;previousOpening=null;archive({settlement:{handKey,scores,order:players.map(p=>p.seat)}});return;
     }
     if(method!=='.lq.ActionPrototype') return;
     const wrapper=fields(first(outer,2)), name=str(wrapper,2);

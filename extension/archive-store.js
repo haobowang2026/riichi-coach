@@ -150,6 +150,8 @@
       const entry={source:v.source,phase:v.phase,action:v.action,at:v.at,elapsedMs:Math.max(0,Math.min(600000,Math.round(v.elapsedMs)||0)),
         requestedModel:model(v.requestedModel),reportedModel:model(v.reportedModel),reason:model(v.reason)};
       if(['standard','other'].includes(v.eventRule)||coachEvents.special(v.eventRule))entry.eventRule=v.eventRule;
+      if(v.eventRule==='dragon'&&Number.isInteger(v.dragonSeat)&&v.dragonSeat>=0&&v.dragonSeat<4)entry.dragonSeat=v.dragonSeat;
+      if(v.eventRule==='arcana'&&Number.isInteger(v.spellCode)&&coachEvents.cards(v.spellCode).every(n=>n>=1&&n<=5))entry.spellCode=v.spellCode;
       if(v.source==='cloud'){
         if(['socket','http'].includes(v.transport))entry.transport=v.transport;
         if(['default','standard','fast','priority','ultrafast','flex'].includes(v.reportedTier))entry.reportedTier=v.reportedTier;

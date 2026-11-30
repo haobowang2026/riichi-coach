@@ -31,21 +31,24 @@ function shapeDraws(hand,groups,s,known,base) {
   }
   return draws;
 }
-function readyValue(hand,groups,s,known,discard,origin) {
+function readyValue(hand,groups,s,known,discard,origin,concealed=false) {
   const waits=shapeDraws(hand,groups,s,known,0);
   const river=new Set((s.rivers[s.seat]||[]).map(normal));
-  if(discard)river.add(normal(discard));
+  if(discard&&!concealed)river.add(normal(discard));
   const selfDiscard=waits.some(w=>river.has(w.tile));
   const furiten=selfDiscard||!!s.furiten;
   const closed=groups.every(g=>g.closed);
-  const canReach=closed && s.allowReach && discard && (!s.reachTiles?.length || s.reachTiles.includes(discard));
+  const canReach=closed && s.allowReach && discard && s.scores[s.seat]>=coachEvents.cost(s) && (!s.reachTiles?.length || s.reachTiles.includes(discard));
   const shape=pointShape(hand,groups);
   const held=s.eventRule==='eclipse'?hand.concat(groups.flatMap(g=>g.tiles)):null;
   const projected=s.eventRule==='chant' && coachEvents.projected(s,discard,origin);
-  const options=[{reach:!!s.riichi}];
-  if(canReach && !s.riichi)options.push({reach:true});
+  const options=[{reach:!!s.riichi,bet:s.riichi?s.reachBet||1000:0}];
+  if(canReach && !s.riichi)for(const bet of s.eventRule==='stake'?coachEvents.bets(s):[coachEvents.cost(s)])options.push({reach:true,bet});
   for(const plan of options){
-    const params=scoring.hule_param({zhuangfeng:s.wind,menfeng:s.seatWind,baopai:s.indicators.map(coreTile),lizhi:Number(plan.reach)});
+    const specialized=['stake','burst','arcana','ancient'].includes(s.eventRule);
+    const double=plan.reach&&specialized&&(s.riichi?s.doubleReach:!s.rivers[s.seat].length&&!s.tableMelds?.some(row=>row.length));
+    const lizhi=plan.reach?(double?2:1):0;
+    const params=coachEvents.scoreParams({...s,groups},{baopai:plan.reach&&coachEvents.spell(s,1,1)?[]:s.indicators.map(coreTile),lizhi});
     plan.wins=[];
     for(const w of waits.filter(w=>w.left>0)){
       const tile=coreTile(w.tile);
@@ -54,9 +57,29 @@ function readyValue(hand,groups,s,known,discard,origin) {
         // The base scorer already includes ordinary dora once and all red fives.
         params.coachEventHan=visible.dora-visible.shadow;
       }else if(projected)params.coachEventHan=coachEvents.chantHan(projected);
-      const ron=furiten?null:scoring.hule(shape,tile+'+',params);
+      else params.coachEventHan=(plan.reach&&s.eventRule==='stake'?coachEvents.betBonus(plan.bet):0)+
+        (plan.reach&&s.eventRule==='burst'?1:0)+(coachEvents.spell(s,1,5)?lizhi:0)+
+        (coachEvents.spell(s,1,3)?coachEvents.doraCounts(hand.concat(groups.flatMap(g=>g.tiles),w.tile),s).shadow:0);
+      const ron=furiten || coachEvents.spell(s,0,1)&&s.seatWind===0&&closed&&!plan.reach?null:scoring.hule(shape,tile+'+',params);
       const tsumo=scoring.hule(shape.clone().zimo(tile),null,params);
-      plan.wins.push({...w,ron:ron?.defen||0,tsumo:tsumo?.defen||0});
+      const amounts=coachEvents.payments(s,ron,tsumo,plan.reach&&!s.riichi?plan.bet:0,discard);
+      if(s.eventRule==='burst'){
+        if(ron?.defen && s.burstState?.some(x=>x[1])){
+          const boosted=scoring.hule(shape,tile+'+',{...params,coachEventHan:params.coachEventHan+2})?.defen||ron.defen;
+          amounts.ronBySeat=s.scores.map((_,i)=>i===s.seat?0:s.burstState[i][1]?boosted:ron.defen);
+          const payers=amounts.ronBySeat.filter((_,i)=>i!==s.seat);amounts.ron=Math.min(...payers);amounts.ronMax=Math.max(...payers);
+        }
+        if(plan.reach && (!s.riichi||!s.burstState?.[s.seat]?.[1]))
+          amounts.burstTsumo=scoring.hule(shape.clone().zimo(tile),null,{...params,hupai:{...params.hupai,yifa:true}})?.defen||0;
+      }
+      if(ron?.defen && coachEvents.spell(s,0,5) && s.seatWind===0){
+        const b=coachEvents.doraCounts(hand.concat(groups.flatMap(g=>g.tiles),w.tile),s);
+        amounts.ron+=1000*(b.red+(plan.reach&&coachEvents.spell(s,1,1)?0:b.dora)+(coachEvents.spell(s,1,3)?b.shadow:0));
+      }
+      if(plan.reach&&coachEvents.spell(s,2,3)&&s.afterReachCuts>0){
+        for(const k of ['ron','tsumo'])if(amounts[k])amounts[k]=Math.max(0,amounts[k]-300*s.afterReachCuts);
+      }
+      plan.wins.push({...w,...amounts});
     }
     plan.ronOuts=plan.wins.reduce((n,w)=>n+(w.ron?w.left:0),0);
     plan.mass=plan.wins.reduce((n,w)=>n+w.ron*w.left,0);
@@ -64,13 +87,18 @@ function readyValue(hand,groups,s,known,discard,origin) {
   }
   const [dama,reach]=options;
   const costlyLock=s.threats.length>0 || leading(s) || s.wall<=16;
-  const chosen=reach && (dama.ronOuts===0 && !furiten || (!costlyLock && reach.mass>dama.mass*1.3))?reach:dama;
-  return {...chosen,waits,furiten,selfDiscard,locked:!!s.riichi,alternative:options.length>1?(chosen===dama?reach:dama):null};
+  let chosen=reach && (dama.ronOuts===0 && !furiten || (!costlyLock && reach.mass>dama.mass*1.3) ||
+    s.eventRule==='burst'&&!costlyLock&&reach.wins.some(w=>w.tsumo>0))?reach:dama;
+  if(s.eventRule==='stake'&&reach&&!furiten&&!costlyLock){
+    for(const v of options.slice(2))if(v.ronOuts>=3 && v.bet<=s.scores[s.seat]*.55 &&
+      v.mean-chosen.mean>(v.bet-chosen.bet)*(v.ronOuts>=6?1:1.7))chosen=v;
+  }
+  return {...chosen,waits,furiten,selfDiscard,locked:!!s.riichi,plans:options,alternative:options.length>1?(chosen===dama?reach:dama):null};
 }
 function pointRange(wins,method){
   const points=wins.map(w=>w[method]).filter(n=>n>0);
   if(!points.length)return '';
-  const lo=Math.min(...points),hi=Math.max(...points);
+  const lo=Math.min(...points),hi=Math.max(...wins.map(w=>method==='ron'?w.ronMax??w.ron:w[method]).filter(Number.isFinite));
   return (lo===hi?String(lo):lo+'–'+hi)+'点';
 }
 const coachSuits={m:'万',p:'筒',s:'索'};
@@ -232,6 +260,13 @@ function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=v
   if(allowValueChange && plan?.rivals.some(c=>c.key===pick.key&&c.follow===pick.follow)){
     pick=plan.pick;reason='';changed='value';
   }
+  if(!preferred && s.kind==='call' && pick.type!==0 && s.eventRule==='arcana'){
+    const fee=coachEvents.spell(s,2,4)?500:coachEvents.spell(s,2,5)&&tileCost(s.tile,s)>0?2000:0;
+    const pass=items.find(c=>c.type===0);
+    if(fee&&pass&&pick.metrics.distance>=pass.metrics.distance&&pick.metrics.outs<=pass.metrics.outs*1.15){
+      pick=pass;changed='call';reason='此鸣牌需支付'+fee+'点，保持原形可保留点棒和当前向听。';
+    }
+  }
   let advice;
   if(s.kind==='rank'){
     const safeCount=enemies.length-risk(pick);
@@ -241,7 +276,10 @@ function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=v
     if(s.players===4 && !preferred && pick.metrics.distance===0 && s.allowReach && !s.riichi)advice.reach=ready(pick).reach;
     if(preferred && pick.metrics.distance===0){
       const v=ready(pick);
-      if(v.reach!==preferred.reach && v.alternative)pick.ready={...v,...v.alternative,alternative:v};
+      if(s.eventRule==='stake'){
+        const selected=v.plans.find(p=>p.reach===preferred.reach&&(!p.reach||p.bet===(preferred.bet||1000)));
+        if(selected)pick.ready={...v,...selected,alternative:v.plans.find(p=>p.reach!==selected.reach)};
+      }else if(v.reach!==preferred.reach && v.alternative)pick.ready={...v,...v.alternative,alternative:v};
       advice.reach=preferred.reach;
       if(s.allowReach || s.riichi)reason=preferred.reach?'先按立直，再切'+guideTile(pick.tile)+'。':'切'+guideTile(pick.tile)+'后默听，保留下一巡换听或防守的选择。';
     }
@@ -254,6 +292,15 @@ function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=v
   if(advice?.discard && s.eventRule==='chant'){
     advice.origin=pick.origin||coachEvents.preferredOrigin(s,advice.discard);
     advice.heldCopy=advice.origin==='held' && coachEvents.origins(s,advice.discard).length===2;
+  }
+  if(s.kind==='rank'&&advice.reach&&s.eventRule==='stake')advice.bet=preferred?.bet||ready(pick).bet||1000;
+  if(s.kind==='rank'&&s.eventRule==='night')advice.hide=preferred?preferred.hide:
+    s.scores[s.seat]>=(advice.reach?2000:1000)&&enemies.length>0&&risk(pick)>0&&pick.metrics.distance<=1;
+  if(advice.hide&&pick.metrics.distance===0){
+    const v=readyValue(afterMove(pick),pick.groups,s,known,pick.tile,null,true);
+    const p=v.plans.find(p=>p.reach===!!advice.reach)||v;
+    pick={...pick,ready:{...v,...p,alternative:v.plans.find(k=>k.reach!==p.reach)}};
+    advice.furiten=v.furiten;advice.yakuOuts=p.ronOuts;
   }
   const review=s.kind==='rank'?{
     recommended:pick.tile,enemies:enemies.length,lowest:Math.min(...items.map(c=>c.metrics.distance)),
