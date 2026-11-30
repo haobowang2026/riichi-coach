@@ -1,10 +1,11 @@
 (() => {
   'use strict';
-  let version=0, timer=0, box, title, detail, cue, viewPort,card,tileFace;
-  let deadline=Infinity, syncNotice='',activeCloudTicket=null,cloudTimer=0,decisionKey=null;
+  let version=0, box, title, detail, cue, viewPort,card,tileFace;
+  let syncNotice='',activeCloudTicket=null,cloudTimer=0,decisionKey=null;
   let parentObserver, paintGuide,onVisibleCloud=null,unrecorded=null,turnClock=null,clockLine,clockTimer=0;
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
   let lastChoice=null, lastRound=null, reviewText='',aheadId=null;
+  let lastOffer=null,rearmCloud=null;
   let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect,ruleInputs,manualRule=null;
   const recent=[];
   function attach() {
@@ -78,7 +79,7 @@
     card.dataset.view=main.startsWith('建议')?'decision':main==='等待自己的出牌回合'?'waiting':'neutral';
     card.classList.toggle('needs-rule',!ruleInputs.hidden||coachJournal.needsRule()||main.includes('核对本场玩法'));
     cue.textContent=summary;cue.hidden=!summary;cue.dataset.guard=String(guard);
-    delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;delete cue.dataset.ahead;
+    delete cue.dataset.transport;delete cue.dataset.tier;delete cue.dataset.s42Reason;delete cue.dataset.ahead;delete cue.dataset.state;
   };
   function release(ticket){
     if(ticket)chrome.runtime.sendMessage({kind:'cloud-release',ticket}).catch(()=>{});
@@ -87,38 +88,41 @@
     decisionKey=null;aheadId=null;
     clearTimeout(clockTimer);turnClock=null;
     if(clockLine){clockLine.hidden=true;clockLine.textContent='';}
-    clearTimeout(cloudTimer);release(activeCloudTicket);activeCloudTicket=null;
-    version++; clearTimeout(timer);deadline=Infinity;syncNotice=note;onVisibleCloud=null;unrecorded=null;
+    clearTimeout(cloudTimer);release(activeCloudTicket);activeCloudTicket=null;rearmCloud=null;
+    version++;syncNotice=note;onVisibleCloud=null;unrecorded=null;
     render(main);paintGuide(null);lastChoice=null;
   }
-  function stillCurrent(token){
-    if(token!==version)return false;
-    if(performance.now()<deadline)return true;
-    reset('本巡提示已过期');
-    return false;
-  }
-  function armDeadline(token){
-    if(!stillCurrent(token))return false;
-    if(Number.isFinite(deadline))timer=setTimeout(()=>armDeadline(token),Math.max(1,Math.ceil(deadline-performance.now())));
-    return true;
-  }
+  // Local clock estimates bound computation. Only a new table state ends
+  // the current display, including during bank time or a delayed table update.
+  function stillCurrent(token){return token===version;}
   function decisionWindow(m){
     const split=Number.isFinite(m.baseMs) && m.baseMs>0 && Number.isFinite(m.bankMs) && m.bankMs>=0 &&
       m.baseMs+m.bankMs===m.budget;
     const start=Number.isFinite(m.start)?m.start:performance.now(),baseEnd=split?start+m.baseMs:null,tableEnd=m.budget>0?start+m.budget:Infinity;
-    const extra=split?(m.bankMs>=10000?2000:m.bankMs>5000?1000:-1000):0;
-    const target=split?Math.min(start+7000,baseEnd+extra):start+5000;
-    return {start,baseEnd,tableEnd,stop:Math.min(target,tableEnd-2350),short:tableEnd-2350<target || (split && extra<0 && target<start+7000)};
+    const target=start+3500,stop=Math.min(target,baseEnd===null?Infinity:baseEnd-1200,tableEnd-2350);
+    return {start,baseEnd,tableEnd,stop,short:stop<target};
   }
   function refreshClock(){
     clearTimeout(clockTimer);
     if(!turnClock || document.hidden || !clockLine)return;
-    const now=performance.now(),left=turnClock.baseEnd-now;
+    const now=performance.now();
+    if(activeCloudTicket&&cue.dataset.state==='waiting'){
+      const left=Math.max(0,Math.ceil((turnClock.stop-now)/100)/10);
+      cue.textContent='最多再等 '+left.toFixed(1)+' 秒，到点自动定牌';
+    }
+    if(turnClock.baseEnd===null){
+      if(activeCloudTicket)clockTimer=setTimeout(refreshClock,150);
+      else if(Number.isFinite(turnClock.tableEnd)){
+        if(now>=turnClock.tableEnd){clockLine.textContent='计时估算已到，以牌桌操作为准';clockLine.hidden=false;}
+        else clockTimer=setTimeout(refreshClock,Math.max(1,turnClock.tableEnd-now));
+      }
+      return;
+    }
+    const left=turnClock.baseEnd-now;
     const bank=left>0?turnClock.tableEnd-turnClock.baseEnd:Math.max(0,turnClock.tableEnd-now);
     const seconds=ms=>String(Math.ceil(Math.max(0,ms)/1000));
     let label=left>1000?'基础约 '+seconds(left)+' 秒 · 长考 '+seconds(bank)+' 秒':
-      left>0?'基础快用完，现在可出牌':bank>0?'正在用长考 · 约余 '+seconds(bank)+' 秒':'操作时间已到';
-    if(left<=0 && activeCloudTicket && turnClock.stop>now)label+=' · 云端最多再等 '+seconds(turnClock.stop-now)+' 秒';
+      left>0?'基础快用完，现在可出牌':bank>0?'正在用长考 · 约余 '+seconds(bank)+' 秒':'计时估算已到，以牌桌操作为准';
     if(clockLine.textContent!==label)clockLine.textContent=label;
     const fraction=left>0?left/Math.max(1,turnClock.baseEnd-turnClock.start):bank/Math.max(1,turnClock.tableEnd-turnClock.baseEnd);
     clockLine.style.setProperty('--clock-fraction',String(Math.max(0,Math.min(1,fraction))));
@@ -152,7 +156,7 @@
   function displayAhead(p){
     if(!p||p.id!==aheadId||tableStatus!=='等待自己的出牌回合'||p.round!==latestHandKey)return;
     const styles={balance:'攻守均衡',speed:'优先速度',value:'优先打点',defend:'优先防守'};
-    const source=p.model?'云端预案 · '+p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（对照 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
+    const source=p.model?'云端预案 · '+p.model+(p.effort==='high'?' 高思考':'')+' · '+styles[p.style]+'（已确认 '+p.cloudCount+' 种）':p.note||(p.pending?'云端正在推演':'');
     render('等待自己的出牌回合','',[p.count?'本机已推演 '+p.count+' 种情况':'正在推演下一巡',source].filter(Boolean).join(' · '));
     if(p.examples.length){
       detail.classList.add('branches');
@@ -196,7 +200,7 @@
   }
   function showGuide(guide){paintGuide(guide?{...guide,review:reviewText}:null);}
   function recordVisible(){
-    if(document.hidden||!unrecorded || performance.now()>=deadline)return;
+    if(document.hidden||!unrecorded)return;
     const {cursor,display}=unrecorded;unrecorded=null;
     chrome.runtime.sendMessage({kind:'coach-visible',cursor,display:{...display,at:Date.now()}}).catch(()=>{});
   }
@@ -233,13 +237,23 @@
     const phase=Object.hasOwn(coachEvents.phases,m.status);
     const decision=(call||win||special||phase||m.status==='rank')&&m.state;
     const history=decision?currentHandHistory(m.state):null,cursor=decision?coachJournal.cursor(m.state):null;
-    const key=decision?JSON.stringify([cursor?.key,selected,coachJournal.needsRule(),m.status,m.start,m.budget,m.baseMs,m.bankMs,m.tile,m.win,m.calls,m.selfKans,m.reach,m.state,history]):null;
+    const facts=decision?{...m.state,hand:[...(m.state.hand||[])].sort(),played:undefined,roundNumber:cursor?undefined:m.state.roundNumber}:null;
+    const key=decision?JSON.stringify([cursor?.key,selected,coachJournal.needsRule(),m.status,m.tile,m.win,m.calls,m.selfKans,m.reach,facts,history]):null;
     const note=m.resynced?(m.restoredClock?'重连已同步，时限以牌桌为准':'重连已同步'):'';
     // A repeated sync of the same observed offer keeps its original timer
     // and its already running inference. Changed facts always start afresh.
-    if(m.resynced && key && key===decisionKey && stillCurrent(version)){
-      if(!syncNotice){syncNotice=note;detail.textContent=[detail.textContent,note].filter(Boolean).join(' · ');}
-      if(!document.hidden && onVisibleCloud)void onVisibleCloud();return;
+    if(key&&lastOffer?.key===key){
+      const t=decisionWindow(m),old=lastOffer.timing;
+      old.stop=Math.min(old.stop,t.stop);old.tableEnd=Math.min(old.tableEnd,t.tableEnd);old.short||=t.short;
+      if(t.baseEnd!==null)old.baseEnd=Math.min(old.baseEnd??Infinity,t.baseEnd);
+      if(key===decisionKey&&stillCurrent(version)){
+        if(note&&!syncNotice){syncNotice=note;detail.textContent=[detail.textContent,note].filter(Boolean).join(' · ');}
+        refreshClock();rearmCloud?.();if(!document.hidden&&onVisibleCloud)void onVisibleCloud();return;
+      }
+    }else if(key){
+      lastOffer={key,handKey:cursor?.key,step:m.state.step,timing:decisionWindow(m),received:m.receivedAt??m.start,final:null};
+    }else if(m.status==='本局结束'||m.state&&(m.state.played||lastOffer?.handKey!==latestHandKey||m.state.step>lastOffer?.step)){
+      lastOffer=null;
     }
     const callName={2:'吃',3:'碰',5:'明杠'};
     const choices=[...new Set((m.calls||[]).map(c=>callName[c.type]))];
@@ -263,16 +277,17 @@
     }
     if(!m.state||win||special||phase||(!decision&&m.status!=='等待自己的出牌回合')||coachJournal.needsRule()||selected==='other')
       chrome.runtime.sendMessage({kind:'ahead-stop'}).catch(()=>{});
-    if(!call && !win && !special && !phase && m.status!=='rank') return;
+    if(!decision)return;
     const token=version;
     // Keep the original countdown across tab changes. Without a reported
     // clock, the next table event or disconnect invalidates the offer.
-    const timing=decisionWindow(m);
-    if(m.budget>0)deadline=timing.tableEnd-350;
-    if(!armDeadline(token))return;
-    if(timing.baseEnd!==null){turnClock=timing;refreshClock();}
+    const memo=lastOffer,timing=memo.timing;
+    turnClock=timing;refreshClock();
+    if(!memo.final&&!memo.won&&performance.now()>=timing.tableEnd){render('等待牌桌确认','本巡时限估算已到，等待牌桌同步当前操作');return;}
     if(win){
-      render('建议'+m.win,[m.tile?tileName(m.tile):'',offer,kanText].filter(Boolean).join(' · '),'牌桌可和');
+      memo.won=true;
+      render('建议'+m.win,[m.tile?tileName(m.tile):'',offer,kanText].filter(Boolean).join(' · '),'已定牌 · 牌桌可和');
+      cue.dataset.state='final';
       showTile(m.tile||m.state.lastDraw);
       if(cursor){unrecorded={cursor,display:{source:'rules',phase:'direct',action:m.win==='荣和'?'ron':'tsumo',eventRule:selected,elapsedMs:0}};recordVisible();}
       return;
@@ -292,18 +307,15 @@
     if(call) render(offer,'正在比较鸣牌和跳过');
     const extras=[specialText,m.reach?'可立直':''].filter(Boolean).join(' · ');
     if(extras && !call && !special)render('计算中…',extras);
-    function paintChoice(result,hint=''){
+    function paintChoice(result,hint='',elapsed=0){
       const a=result?.advice,cloud=!!result?.cloudReceipt;
-      const elapsed=Math.round(performance.now()-(m.receivedAt??m.start));
-      const finalLabel=result?.aheadAgreed?'本机 S42 · 与云端回合前预案同选':result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
+      const finalLabel=result?.s42Reason==='protect_lead'?'本机 S42 · 保首位':
         result?.s42Reason==='clear_discard'?'本机 S42 · 牌效一致':'';
-      const indicator=finalLabel?[finalLabel,result.cloudReview?'已比较云端建议':'可立即打'].join(' · '):
-        cloud?[hint,result.engine,(elapsed/1000).toFixed(2)+' 秒'].filter(Boolean).join(' · '):hint;
+      const ahead=cloud&&result.cloudReceipt.aheadStep!=null;
+      const indicator=a?['已定牌',hint,finalLabel||result?.engine,ahead&&result.cloudReceipt.effort==='high'?'高思考':'',
+        result?.cloudReview?'已比较云端建议':'',cloud?(ahead?'本巡显示 '+elapsed+' ms':(elapsed/1000).toFixed(2)+' 秒'):''].filter(Boolean).join(' · '):hint;
       const defending=result?.s42Reason==='protect_lead';
-      const planName=result?.prior?.reported?(result.prior.covered?'云端预案':'按云端方向推演'):'本机预案';
-      const earlier=result?.prior&&!result.aheadAgreed&&!finalLabel?
-        (actionText(a||{})===result.prior.action?planName+'也选这手':planName+'原选'+describeAhead(result.prior.action)):'';
-      const badge=[indicator,earlier,!defending&&result?.guide?.valueHint].filter(Boolean).join(' · ');
+      const badge=indicator;
       if(!a){
         if(result?.note){render(result.note,extras,badge);return;}
         if(special){showGuide(result?.guide);render(specialText,'请看牌桌上的可选操作',badge);}
@@ -313,7 +325,7 @@
       const guide=result.guide;
       showGuide(defending&&guide&&a.distance>0?{...guide,
         main:'先守住领先，打后'+a.distance+'向听',
-        high:'下一巡先找立直家的现物。能安全进张时，再比较听牌张数和打点。'}:guide);
+        high:'下一巡先找立直家的现物。能安全进张时，再比较听牌张数和打点。'}:guide?.valueHint?{...guide,high:[guide.high,guide.valueHint].filter(Boolean).join('。')}:guide);
       if(result.review)lastChoice={round:m.state.roundNumber,step:m.state.step,source:result.engine,origin:a.origin,review:result.review,seen:!document.hidden};
       const source=cloud?'':result.cloudReview?result.engine+' · 复核后 '+(elapsed/1000).toFixed(2)+' 秒':result.engine+' · '+elapsed+' ms';
       if(a.eventAction){render(a.title,[a.note,source].filter(Boolean).join(' · '),badge);return;}
@@ -338,8 +350,7 @@
         const names=m.state.players===4?['自己','下家','对家','上家']:['自己','下家','上家'];
         const nameOf=i=>names[(i-m.state.seat+names.length)%names.length];
         const safe=(a.safeSeats||[]).map(nameOf).join('、'),unsafe=(a.riskSeats||[]).map(nameOf).join('、');
-        cues.push(result.guide?.defenseTile?'若守可打'+tileName(result.guide.defenseTile):
-          a.defense?'先守':a.distance===0?'保持听牌':unsafe?'注意放铳':'稳住牌形');
+        cues.push(a.defense?'先守':a.distance===0?'保持听牌':unsafe?'注意放铳':'稳住牌形');
         if(safe)cues.push(safe+'现物');if(unsafe)cues.push(unsafe+'仍有风险');
         if(m.state.scores[m.state.seat]<=8000)cues.push('余 '+m.state.scores[m.state.seat]+' 点');
       }
@@ -348,13 +359,18 @@
       const cut=a.origin==='drawn'?' · 摸切':a.heldCopy?' · 手切旧牌':a.origin==='held'?' · 手切':'';
       render(action+tileName(a.discard)+cut,details.join(' · '),cues.join(' · '),!!a.defense);
     }
+    let committed=false;
     function displayChoice(result,hint,phase,reason=null){
-      paintChoice(result,hint);
+      if(committed||!stillCurrent(token))return;
+      const elapsed=memo.final?.elapsed??Math.max(0,Math.round(performance.now()-memo.received));
+      paintChoice(result,hint,elapsed);
       const a=result?.advice,receipt=result?.cloudReceipt,action=a&&actionText(a);
+      if(!action)return;
+      committed=true;memo.final={result,hint,phase,reason,elapsed};cue.dataset.state='final';
       if(a&&!a.pass&&!a.skipKita&&!a.skipKan&&!a.eventAction)showTile(a.kita?'4z':a.selfKan?.tile||(call?m.tile:a.discard));
       cue.dataset.transport=receipt?.transport||'';cue.dataset.tier=receipt?.tier||'';
       if(result?.s42Reason)cue.dataset.s42Reason=result.s42Reason;
-      if(result?.prior)cue.dataset.ahead=result.aheadAgreed?'agreed':'checked';
+      if(result?.prior)cue.dataset.ahead=receipt?.aheadStep!=null?'cloud-plan':'checked';
       if(!cursor || !action)return;
       unrecorded={cursor,display:{phase,action,reason:result?.s42Reason||reason,eventRule:selected,
         ...(result?.cloudReview?{cloudReview:result.cloudReview}:{}),
@@ -362,52 +378,52 @@
         ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
         source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
-        elapsedMs:Math.round(performance.now()-(m.receivedAt??m.start))}};
+        elapsedMs:elapsed}};
       recordVisible();
     }
     try{
-      const cloudStop=timing.stop;
-      const remaining=Math.max(0,cloudStop-performance.now()-60);
+      if(memo.final){const f=memo.final;displayChoice(f.result,f.hint,f.phase,f.reason);return;}
+      const remaining=Math.max(0,timing.stop-performance.now()-60);
       const result=await chrome.runtime.sendMessage({...m.state,kind:special?m.status:m.state.kind,
-        history,aheadRound:latestHandKey,modelWaitMs:Math.min(200,Math.max(0,deadline-performance.now()-35)),
+        history,aheadRound:latestHandKey,modelWaitMs:Math.min(200,Math.max(0,timing.tableEnd-performance.now()-350)),
         planWaitMs:remaining,planExpiresAt:Date.now()+remaining,cloudForeground:!document.hidden});
       if(!stillCurrent(token)){release(result?.cloudTicket);return;}
       const waiting=result?.cloudTicket;
-      const first=eventName&&!coachEvents.ordinary(selected)?'活动规则，可立即打':result?.engine==='本机 S42'?'本机 S42，可立即打':result?.engine==='本机打点策略'?'本机打点，可立即打':m.state.players===3?'三麻规则，可立即打':'本机暂选，可立即打';
-      const label=waiting?first+' · 等云端':result?.cloudNote?'本机 · '+result.cloudNote:'';
-      displayChoice(result,label,result?.cloudReceipt?'cloud':waiting?'pending':result?.cloudNote?'fallback':'local',
-        result?.cloudReceipt?.fromStep!=null?'meld_follow':null);
-      if(waiting){
-        activeCloudTicket=waiting;
-        const expire=()=>{
-          if(activeCloudTicket!==waiting || !stillCurrent(token))return;
-          release(waiting);activeCloudTicket=null;onVisibleCloud=null;clearTimeout(cloudTimer);
-          displayChoice(result,timing.short?'本机 · 已留出点击时间':'本机 · 云端等待已结束，可立即打',
-            timing.short?'fallback':'timeout',timing.short?'short_clock':'timeout');
-        };
-        cloudTimer=setTimeout(expire,Math.max(0,cloudStop-performance.now()));
-        onVisibleCloud=async()=>{
-          if(!stillCurrent(token)||document.hidden)return;
-          onVisibleCloud=null;
-          try{
-            const remote=await chrome.runtime.sendMessage({kind:'cloud-result',ticket:waiting});
-            const deliver=()=>{
-              if(!stillCurrent(token) || activeCloudTicket!==waiting)return;
-              if(performance.now()>=cloudStop || remote?.cloudCode==='timeout'){expire();return;}
-              if(document.hidden){onVisibleCloud=deliver;return;}
-              clearTimeout(cloudTimer);activeCloudTicket=null;onVisibleCloud=null;
-              if(remote?.cloudReview)displayChoice(remote,'','reviewed');
-              else if(remote?.advice)displayChoice(remote,result?.advice && actionText(remote.advice)!==actionText(result.advice)?'已改选':'','cloud');
-              else displayChoice(result,'本机 · '+(remote?.cloudNote||'云端未连接'),'fallback',remote?.cloudCode||null);
-            };
-            deliver();
-          }catch{if(stillCurrent(token) && activeCloudTicket===waiting){
-            clearTimeout(cloudTimer);activeCloudTicket=null;displayChoice(result,'本机 · 云端未连接','fallback','connection');
-          }}
-        };
-        void onVisibleCloud();
+      if(!waiting){
+        const receipt=result?.cloudReceipt,follow=receipt?.fromStep!=null,planned=receipt?.aheadStep!=null;
+        const label=follow?'按鸣牌时的选择':planned?'按云端预案打':result?.cloudNote||'';
+        displayChoice(result,label,receipt?'cloud':result?.cloudNote?'fallback':'local',follow?'meld_follow':planned?'ahead_plan':null);
+        return;
       }
-    }catch{if(stillCurrent(token))render(call?offer:'计算服务未就绪',extras);}
+      activeCloudTicket=waiting;
+      render('等云端定牌',result.awaitingPlan?'正在等回合前预案返回':'正在按实牌判断','');paintGuide(null);
+      cue.hidden=false;cue.dataset.state='waiting';turnClock=timing;refreshClock();
+      const close=()=>{clearTimeout(cloudTimer);activeCloudTicket=null;onVisibleCloud=null;rearmCloud=null;};
+      const expire=()=>{
+        if(activeCloudTicket!==waiting || !stillCurrent(token))return;
+        release(waiting);close();
+        displayChoice(result,timing.short?'已留出点击时间':'云端未及时返回',
+          timing.short?'fallback':'timeout',timing.short?'short_clock':'timeout');
+      };
+      rearmCloud=()=>{clearTimeout(cloudTimer);cloudTimer=setTimeout(expire,Math.max(0,timing.stop-performance.now()));};
+      if(performance.now()>=timing.stop){expire();return;}rearmCloud();
+      onVisibleCloud=async()=>{
+        if(!stillCurrent(token)||document.hidden&&!result.awaitingPlan)return;
+        onVisibleCloud=null;
+        try{
+          const remote=await chrome.runtime.sendMessage({kind:'cloud-result',ticket:waiting,foreground:!document.hidden});
+          if(!stillCurrent(token) || activeCloudTicket!==waiting)return;
+          if(performance.now()>=timing.stop || remote?.cloudCode==='timeout'){expire();return;}
+          close();
+          if(remote?.cloudReview)displayChoice(remote,'','reviewed');
+          else if(remote?.advice)displayChoice(remote,remote.cloudReceipt?.aheadStep!=null?'按云端预案打':'按云端实牌判断','cloud',remote.cloudReceipt?.aheadStep!=null?'ahead_plan':null);
+          else displayChoice(result,remote?.cloudNote||'云端未连接','fallback',remote?.cloudCode||null);
+        }catch{if(stillCurrent(token) && activeCloudTicket===waiting){
+          close();displayChoice(result,'云端未连接','fallback','connection');
+        }}
+      };
+      void onVisibleCloud();
+    }catch{if(!committed&&stillCurrent(token))render(call?offer:'计算服务未就绪',extras);}
   }
   function onReturn(){
     if(document.hidden)return;

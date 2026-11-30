@@ -47,6 +47,7 @@ function buildCoachPanel(box,root) {
     .cue{display:flex;gap:6px;align-items:baseline;margin-top:6px;color:var(--accent);font-size:11.5px;line-height:1.4;overflow-wrap:anywhere}
     .cue::before{content:"";display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:currentColor;transform:translateY(-1px)}
     .cue[data-guard="true"]{color:#ffd397}
+    .cue[data-state="waiting"]{color:#ffdaa2}
     .turn-clock{--clock-fraction:1;position:relative;margin-top:8px;padding-bottom:5px;color:var(--soft);font-size:11.5px;font-variant-numeric:tabular-nums}
     .turn-clock::before,.turn-clock::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:2px;border-radius:4px;background:var(--line)}
     .turn-clock::after{background:#9dcdb1;transform:scaleX(var(--clock-fraction));transform-origin:left}

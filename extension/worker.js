@@ -292,7 +292,7 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
   }
   if(s?.kind==='cloud-result'){
     if(!sender.tab)return;
-    takeCloud(s.ticket,sender).then(reply,()=>reply({cloudNote:'云端暂不可用'}));return true;
+    takeCloud(s.ticket,sender,s.foreground!==false).then(reply,()=>reply({cloudNote:'云端暂不可用'}));return true;
   }
   if(s?.kind==='model-status'){
     (async()=>{
@@ -358,7 +358,7 @@ chrome.runtime.onMessage.addListener((s,sender,reply)=>{
     if(planPipe.state?.enabled){
       prepareCloud(s,items,history,start,sender).then(reply,()=>reply(decisionReply(s,items,null,start)));return true;
     }
-    const localPrior=aheadByView.size&&history?takeAhead(s,history,ownerOf(sender),cloudMenu(s,items,modelOptions(s,items)),items):null;
+    const localPrior=aheadByView.size&&history?takeAhead(s,history,ownerOf(sender),cloudMenu(s,items,modelOptions(s,items)),items)?.prior:null;
     if(s.players===4 && !distinctive && history){
       const options=modelOptions(s,items);
       const budget=Math.min(200,Math.max(0,(s.modelWaitMs??200)-(performance.now()-start)));

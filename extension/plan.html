@@ -11,9 +11,9 @@ button,select{font:inherit;border:1px solid var(--line);border-radius:6px;paddin
 <div id="selectArea" hidden><p id="account" class="muted"></p><p id="lastReply" class="muted" hidden></p><label for="model">云端模型</label><select id="model"></select>
 <div class="row"><button class="primary" id="enable">使用所选云端模型</button><button id="disconnect">断开账号</button></div></div>
 <label id="aheadArea" hidden><input type="checkbox" id="ahead"> 对手回合让云端提前推演</label>
-<p id="aheadHelp" class="muted" hidden>每次自己出牌后，云端最多用一次套餐请求，对照几种摸打或鸣牌情形，选择攻守方向。Astra 和 Sol 在这一步请求高思考。本机把方向用到各分支，轮到你时再核对实牌。</p>
+<p id="aheadHelp" class="muted" hidden>每次自己出牌后，云端最多用一次套餐请求确认条件出牌表，也可以单独调整某个分支。Astra 和 Sol 在这一步请求高思考。命中实牌时直接显示已定牌的动作。</p>
 <p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理 ChatGPT 用量与应用限制</a></p></section>
-<section><h2>本机快选</h2><p>四人场使用 S42，三人场使用三麻规则。看到本机建议就可以打。基础时间快用完时面板会提醒你。长考充足时，云端可多等最多 2 秒。</p><div class="row"><button id="local">切换到本机</button><button id="refresh">检查连接</button></div></section>
+<section><h2>本机快选</h2><p>四人场使用 S42，三人场使用三麻规则。需要云端现算时，只显示等待倒计时，通常最多 3.5 秒。时间较短会提前采用本机结果。看到「已定牌」即可操作。</p><div class="row"><button id="local">切换到本机</button><button id="refresh">检查连接</button></div></section>
 <p id="feedback" class="alert" role="status" aria-live="polite"></p>
 <dialog id="welcome"><h2>正在使用你的 ChatGPT 套餐</h2><p>三麻和四麻的云端判断会使用这个账号的额度。你可以在 ChatGPT 设置中管理本应用用量。</p><button id="dismiss">知道了</button></dialog>
 </main><script src="plan-settings.js"></script></body></html>

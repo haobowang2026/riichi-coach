@@ -187,6 +187,64 @@ function aheadInput(rows){
   });
   return {state,cases};
 }
+// A bare strategy ID signs off on every concrete branch in this table.
+// An override selects a different listed action for just that physical tile.
+function cleanAheadTable(raw){
+  if(Array.isArray(raw))return cleanAhead(raw); // Desktop versions through 1.9.3.
+  const examples=cleanAhead(raw?.examples),first=examples[0],base=first.board,hand=base.hand.slice();
+  if(first.when==='draw')hand.splice(hand.indexOf(first.tile),1);
+  const seen=new Set();
+  const rows=list(raw.table,111,r=>{
+    if(!['draw','left','pon'].includes(r?.when)||r.when==='left'&&base.players!==4)invalid();
+    const face=oneTile(r.tile),id=({draw:'D',left:'L',pon:'P'})[r.when]+face;
+    if(seen.has(id)||base.players===3&&/^[02-8]m$/.test(face))invalid();
+    seen.add(id);
+    const held=r.when==='draw'?[...hand,face]:hand;
+    const plans=list(r.plans,4,a=>{
+      if(typeof a!=='string'||a.length>60||!choice.test(a))invalid();
+      const [verb,...args]=a.split(' '),isDraw=r.when==='draw';
+      if(isDraw){
+        if(!['discard','riichi','ankan','kakan','kita'].includes(verb))invalid();
+        if(verb==='kita'){if(base.players!==3||!held.includes('4z'))invalid();}
+        else if(!held.some(t=>['ankan','kakan'].includes(verb)?t.replace('0','5')===args[0].replace('0','5'):t===args[0]))invalid();
+      }else if(verb!=='pass'){
+        if(!['chi','pon','daiminkan'].includes(verb)||verb==='chi'&&r.when!=='left')invalid();
+        const available=held.slice(),used=verb==='daiminkan'?args:args.slice(0,2);
+        for(const t of used){const i=available.indexOf(t);if(i<0)invalid();available.splice(i,1);}
+        if(verb!=='daiminkan'&&!available.includes(args.at(-1)))invalid();
+        const faces=[...used,face].map(t=>t.replace('0','5')).sort();
+        if(verb==='chi'?(face[1]==='z'||faces.some((t,i)=>t[1]!==face[1]||+t[0]!==+faces[0][0]+i)):faces.some(t=>t!==faces[0]))invalid();
+      }
+      return a;
+    });
+    if(plans.length!==4)invalid();
+    return {id,when:r.when,tile:face,plans};
+  });
+  if(!rows.length||!examples.every(e=>rows.some(r=>r.when===e.when&&r.tile===e.tile&&r.plans.every((m,i)=>m===e.plans[i]))))invalid();
+  return {examples,rows};
+}
+function bindingInput(plan){
+  const packet=aheadInput(plan.examples),groups=new Map();
+  for(const row of plan.rows){
+    const actions=row.plans.map(a=>row.when==='draw'&&a==='discard '+row.tile?'discard *':a);
+    const key=JSON.stringify(actions),group=groups.get(key)||{on:[],moves:new Set(actions).size===1?[actions[0]]:actions};
+    group.on.push(row.id);groups.set(key,group);
+  }
+  return {...packet,table:[...groups.values()]};
+}
+function bindingChoice(raw,plan){
+  let reply;try{reply=JSON.parse(raw);}catch{throw failure('invalid_choice');}
+  const [id,...edits]=Array.isArray(reply)?reply:[reply];
+  if(!Number.isInteger(id)||id<1||id>4||edits.length>plan.rows.length)throw failure('invalid_choice');
+  const slots=plan.rows.map(()=>id-1),used=new Set();
+  for(const edit of edits){
+    if(!Array.isArray(edit)||edit.length!==2)throw failure('invalid_choice');
+    const [key,slot]=edit,i=plan.rows.findIndex(r=>r.id===key);
+    if(i<0||used.has(key)||!Number.isInteger(slot)||slot<1||slot>4)throw failure('invalid_choice');
+    used.add(key);slots[i]=slot-1;
+  }
+  return {bound:true,style:aheadStyles[id-1],slots,actions:plan.rows.map((r,i)=>r.plans[slots[i]])};
+}
 const errors={
   no_plan:'尚未授权这份 ChatGPT 套餐',local:'当前使用本机教练',busy:'正在处理上一巡',timeout:'云端超时',cancelled:'本巡已结束',
   subscription_sharing_usage_limit_exceeded:'已达到套餐或本应用的用量限制',subscription_sharing_user_not_eligible:'此账号或工作区暂不支持套餐调用',
@@ -476,7 +534,7 @@ class PlanService{
     const stopAt=Math.min(expiresAt,Date.now()+(ahead?14000:7000)),left=()=>stopAt-Date.now();
     const pref=this.prefs();
     if(!pref.enabled||ahead&&!pref.anticipate)throw failure('local');
-    const board=ahead?cleanAhead(raw):cleanBoard(raw);
+    const board=ahead?cleanAheadTable(raw):cleanBoard(raw);
     if(this.block && Date.now()<this.block.until)throw failure(this.block.error.code);
     const session=await this.client.getSession();if(!session.sharing||session.profileId!==pref.profile)throw failure('no_plan');
     if(signal?.aborted)throw failure('cancelled');
@@ -502,23 +560,25 @@ class PlanService{
         if(controller.signal.aborted||epoch!==this.epoch||left()<150)throw failure('timeout');
         stage='inference';
         if(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug) && !this.defaultEffort.has(model.slug))attemptedFastModel=model.slug;
-        const packet=ahead?aheadInput(board):modelInput(board);
+        const binding=ahead&&!Array.isArray(board);
+        const packet=ahead?(binding?bindingInput(board):aheadInput(board)):modelInput(board);
         const effort=ahead?(['gpt-6.2-sol','gpt-6.2-astra'].includes(model.slug)?'high':null):(attemptedFastModel?'low':null);
-        const instruction=ahead?'Riichi. Choose ONE plan for our waiting hand to optimize first-place chances. 1 balanced local line, 2 prioritize speed with a yaku, 3 pursue hand value, 4 defend against current threats. Weigh points needed to catch first or protect a lead, live waits and risk. Conditional examples show possible draws or public offers. Each alternative lists move, shanten and unseen improvements. byStrategy gives its 1-based alternative index for each plan. Respond only with the strategy number.':instructionsFor(packet);
+        let instruction=ahead?'Riichi. Choose ONE plan for our waiting hand to optimize first-place chances. 1 balanced local line, 2 prioritize speed with a yaku, 3 pursue hand value, 4 defend against current threats. Weigh points needed to catch first or protect a lead, live waits and risk. Conditional examples show possible draws or public offers. Each alternative lists move, shanten and unseen improvements. byStrategy gives its 1-based alternative index for each plan.':instructionsFor(packet);
+        if(ahead)instruction+=binding?' Approve the concrete action for EVERY trigger in table. D=our draw, L=upstream discard with chi available, P=discard offering pon/kan. In moves the four slots follow strategy order, a single move applies to all, and * means the drawn tile. Return a single integer 1-4 to approve that column throughout. If a branch needs a different listed move, return [default,["D3s",slot],...] with only the exceptions. No commentary.':' Respond only with the strategy number.';
         const result=await this.client.streamResponse({model:model.slug,instructions:instruction,input:JSON.stringify(packet),signal:controller.signal,
           ...(['fast','priority'].includes(tier)?{serviceTier:tier}:{}),
           ...(effort?{reasoningEffort:effort}:{})});
         if(controller.signal.aborted || epoch!==this.epoch || left()<=0)throw failure('timeout');
         stage='validation';
         const raw=result.text.trim();
-        if(ahead&&!/^[1-4]$/.test(raw))throw failure('invalid_choice');
-        const style=ahead?aheadStyles[Number(raw)-1]:null,actions=ahead?board.map(r=>r.plans[Number(raw)-1]):null;
+        if(ahead&&!binding&&!/^[1-4]$/.test(raw))throw failure('invalid_choice');
+        const aheadResult=binding?bindingChoice(raw,board):ahead?{style:aheadStyles[Number(raw)-1],actions:board.map(r=>r.plans[Number(raw)-1])}:null;
         const action=ahead?null:/^[1-9]\d{0,2}$/.test(raw)?packet.choices[raw]:raw;
         if(!ahead&&!Object.values(packet.choices).includes(action))throw failure('invalid_choice');
         const reported=typeof result.reportedModel==='string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(result.reportedModel)?result.reportedModel:null;
         const reportedTier=['default','standard','fast','priority','ultrafast','flex'].includes(result.reportedTier)?result.reportedTier:null;
         const reportedEffort=['none','minimal','low','medium','high','xhigh','max','ultra'].includes(result.reportedEffort)?result.reportedEffort:null;
-        const value={...(ahead?{actions,style}:{action}),model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,requestedEffort:effort,reportedEffort,
+        const value={...(ahead?aheadResult:{action}),model:reported||model.slug,requestedModel:model.slug,reportedModel:reported,requestedTier:tier,reportedTier,requestedEffort:effort,reportedEffort,
           ms:Math.round(performance.now()-start),...(result.timing?{timing:result.timing}:{})};
         if(!ahead)this.lastReply={profile:session.profileId,requestedModel,reportedModel:reported,reportedTier,requestedEffort:effort,reportedEffort,ms:value.ms,at:Date.now()};
         this.onlineCheck={id:session.profileId,at:Date.now()};

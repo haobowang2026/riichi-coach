@@ -6,13 +6,13 @@
   const emit=(tag,payload)=>document.dispatchEvent(new CustomEvent(tag,{detail:JSON.stringify(payload)}));
   const archive=payload=>emit('local-riichi-postgame-v1',payload);
   window.coachTest={
-    offer(){
+    offer(baseMs=5000,bankMs=20000){
       const decision={kind:'rank',hand,scores,wall:69,turn:1,threats:[],reach:false,tile:null,calls:[],selfKans:[]};
       archive({rows:[{hand:round,record:{step:0,markers,move:{type:'start',hand,scores,sticks:0,indicators:markers},decision}}]});
       const state={...decision,players:4,seat:0,seatWind:0,wind:0,honba:0,sticks:0,step:0,roundNumber:1,
         indicators:markers,groups:[],melds:0,blocked:[],visible:[],rivers:[[],[],[],[]],openCounts:[0,0,0,0],
         tableMelds:[[],[],[],[]],lastDraw:'7z',allowReach:false};
-      emit('local-riichi-hand-v1',{status:'rank',state,start:performance.now(),budget:25000,baseMs:5000,bankMs:20000});
+      emit('local-riichi-hand-v1',{status:'rank',state,start:performance.now(),budget:baseMs+bankMs,baseMs,bankMs});
     },
     checkLayout(){
       const host=[...document.querySelectorAll('div')].find(n=>n.shadowRoot?.querySelector('.grip')),root=host.shadowRoot,q=s=>root.querySelector(s);

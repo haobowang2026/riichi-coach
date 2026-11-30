@@ -1,5 +1,5 @@
-// Ponder only the acting player's waiting hand. A hypothesis never becomes
-// an offer: the game state, legal menu and current specialist must confirm it.
+// A cloud plan can be played directly only for a submitted branch whose
+// actual offer, current tactical line and rule evidence still match.
 const aheadByView=new Map();
 const lastAheadSpend=new Map();
 const aheadStyles=['balance','speed','value','defend'];
@@ -109,17 +109,39 @@ function aheadPlans(v,items,menu,baseline,board){
   const value=board?.value?.favor||waits?.[0]?.[0]||options.find(o=>o.c===route?.pick)?.action||normal;
   return [normal,fast,value,threats(v).length&&defense?defense:normal];
 }
+function aheadEvidence(s,items,menu,action){
+  const move=menu.get(action);
+  let c=items.find(item=>item.key===move?.key);
+  if(!c)return action;
+  const cut=c.type===1?c.tile:move.follow?.[0]||c.follow;
+  if((c.type===2||c.type===3)&&cut!==c.follow){
+    c={...c,follow:cut,ready:null};c.metrics=evaluate(afterMove(c),c.groups,s,knownCounts(s),cut);
+  }
+  const m=c.metrics;
+  const facts=[m.distance,!!m.furiten,!!m.open,m.outs>0,m.yakuOuts>0,cut?tileCost(cut,s):0,
+    cut?threats(s).filter(i=>safeFor(cut,s,i)):[],c.type===0||c.type===5?null:cut];
+  if(m.distance===0&&c.type!==5){
+    const ready=c.ready||readyValue(afterMove(c),c.groups,s,knownCounts(s),cut,c.origin);
+    const line=ready.plans.find(w=>w.reach===!!move.reach);
+    if(line)facts.push(line.wins.filter(w=>w.left>0).map(w=>[w.tile,w.left,w.ron,w.tsumo]));
+  }
+  return JSON.stringify(facts);
+}
+function evaluateAhead(v,row,full,items,menu,history){
+  if(!menu.size)return {...row};
+  const local=full&&v.players===4?coachDecision(v,items)?.advice:v.kind==='rank'?rankDiscards(v):adviseCall(v);
+  const board=full?cloudBoard(v,items,menu,history):null;
+  const plans=aheadPlans(v,items,menu,aheadAction(local),board);
+  const facts=new Map([...new Set(plans)].filter(m=>menu.has(m)).map(m=>[m,aheadEvidence(v,items,menu,m)]));
+  return {...row,action:plans[0],plans,board,full,from:v.fromSeat,wall:v.wall,legal:[...menu.keys()].sort(),facts};
+}
 function aheadBranch(s,row,full){
   const v=aheadState(s,row),draw=row.when==='draw';
   if(draw&&xiangting(shapeFor(v.hand,v.groups))<0)return {...row,complete:true};
   const special=v.eventRule&&!coachEvents.ordinary(v.eventRule);
   const items=special?eventCandidates(v):full&&v.players===4?trainedPolicy(v):ruleCandidates(v),menu=cloudMenu(v,items,modelOptions(v,items));
-  if(!menu.size)return {...row};
-  const local=full&&v.players===4?coachDecision(v,items)?.advice:draw?rankDiscards(v):adviseCall(v);
   const history=draw?null:{events:[{move:{type:'discard',seat:v.fromSeat,tile:row.tile}}]};
-  const board=full?cloudBoard(v,items,menu,history):null;
-  const plans=aheadPlans(v,items,menu,aheadAction(local),board);
-  return {...row,action:plans[0],plans,board};
+  return evaluateAhead(v,row,full,items,menu,history);
 }
 function aheadSummary(p){
   const choice=when=>[...p.branches.values()].find(b=>p.liveFaces.has(b.tile)&&(when==='draw'?b.when==='draw':b.when!=='draw')&&(b.cloudAction||b.action||b.complete));
@@ -137,35 +159,42 @@ function notifyAhead(p){
     try{port.postMessage({kind:'ahead-ready',preview});}catch{}
   }
 }
-async function cloudAhead(p,rows){
-  if(p.stopped||p.sent||!rows.length||!planPipe.state?.enabled||!planPipe.state.sharing||!planPipe.state.anticipate)return;
+async function cloudAhead(p,examples,rows){
+  if(p.stopped||p.sent||!examples.length||!rows.length||!planPipe.state?.enabled||!planPipe.state.sharing||!planPipe.state.anticipate)return;
   p.sent=true;lastAheadSpend.set(p.owner,p.spendKey);p.inflight=true;p.ticket=crypto.randomUUID();notifyAhead(p);
   const sentAt=Date.now();
   try{
-    const cases=rows.map(b=>({when:b.when,tile:b.tile,board:b.board,plans:b.plans}));
+    const cases={examples:examples.map(b=>({when:b.when,tile:b.tile,board:b.board,plans:b.plans})),
+      table:rows.map(b=>({when:b.when,tile:b.tile,plans:b.plans}))};
+    p.submitted=new Set(rows);
     const m=await planPipe.rpc({kind:'plan-ahead',cases,ticket:p.ticket,expiresAt:Date.now()+14000},14000);
     const d=m?.data;
     if(p.stopped||p.generation!==planGeneration)return;
-    if(!d?.reportedModel||!aheadStyles.includes(d.style)||!Array.isArray(d.actions)||d.actions.length!==rows.length||
-       !rows.every((b,i)=>b.plans[aheadStyles.indexOf(d.style)]===d.actions[i]&&b.board.choices.includes(d.actions[i]))){
+    if(d?.bound!==true||typeof d.reportedModel!=='string'||!d.reportedModel||!aheadStyles.includes(d.style)||
+       !Array.isArray(d.actions)||!Array.isArray(d.slots)||d.actions.length!==rows.length||d.slots.length!==rows.length||
+       !rows.every((b,i)=>Number.isInteger(d.slots[i])&&d.slots[i]>=0&&d.slots[i]<4&&b.plans[d.slots[i]]===d.actions[i]&&b.legal.includes(d.actions[i]))){
       p.cloudNote=m?.error?.message||(!m?(Date.now()-sentAt>=13500?'云端预案超时':'云端预案连接未就绪'):'云端预案未通过校验');return;
     }
-    p.receipt={reported:d.reportedModel,effort:d.reportedEffort||null,requestedEffort:d.requestedEffort||null,ms:d.ms};
+    p.receipt={reported:d.reportedModel,requested:d.requestedModel||planPipe.state.model,effort:d.reportedEffort||null,
+      requestedEffort:d.requestedEffort||null,ms:d.ms,tier:d.reportedTier||null,transport:d.timing?.transport||null};
     p.style=d.style;
-    rows.forEach((b,i)=>{b.cloudAction=d.actions[i];});p.cloudCount=rows.length;
+    rows.forEach((b,i)=>{b.cloudAction=d.actions[i];b.slot=d.slots[i];});p.cloudCount=rows.length;
   }catch{p.cloudNote='云端预案连接中断';}finally{p.inflight=false;notifyAhead(p);}
 }
 async function runAhead(p,s){
-  const {selected,rest}=aheadCases(s),batch=[];
+  const {selected,rest}=aheadCases(s),examples=[],rows=[];
   for(const row of [...selected,...rest]){
     await nextSlice();if(p.stopped)return;
     const full=selected.includes(row);
     let b;
     try{b=aheadBranch(s,row,full);}catch{}
-    if(b){p.branches.set(row.when+row.tile,b);if(full&&b.board?.choices.length>1&&b.plans.every(a=>b.board.choices.includes(a)))batch.push(b);}
-    if(row===selected.at(-1)){notifyAhead(p);void cloudAhead(p,batch).catch(()=>{});}
+    if(b){
+      p.branches.set(row.when+row.tile,b);
+      if(b.legal?.length&&b.plans.every(a=>b.legal.includes(a))){rows.push(b);if(full&&b.legal.length>1)examples.push(b);}
+    }
+    if(row===selected.at(-1))notifyAhead(p);
   }
-  p.done=true;notifyAhead(p);
+  p.done=true;notifyAhead(p);p.cloudWork=cloudAhead(p,examples,rows);
 }
 function startAhead(s,history,sender){
   const owner=ownerOf(sender),last=history?.events?.at(-1);
@@ -183,7 +212,7 @@ function startAhead(s,history,sender){
   aheadByView.set(owner,p);void runAhead(p,s).catch(()=>{if(aheadByView.get(owner)===p)stopAhead(owner);});
   return aheadSummary(p);
 }
-function takeAhead(s,history,owner,menu,items=[]){
+function takeAhead(s,history,owner,menu,items=[],join=false){
   const p=aheadByView.get(owner);if(!p)return null;
   const moves=history?.events;
   if(!moves||s.aheadRound!==p.round||s.step<=p.step||Date.now()-p.started>90000||p.generation!==planGeneration||
@@ -198,16 +227,31 @@ function takeAhead(s,history,owner,menu,items=[]){
     if(last.seat===(s.seat+s.players-1)%s.players)b=p.branches.get('left'+s.tile);
     b||=p.branches.get('pon'+s.tile);
   }
-  const action=b?.cloudAction||b?.plans?.[aheadStyles.indexOf(p.style)]||b?.action;
-  const valid=aheadCycle(s,hand)===p.cycle&&action&&menu.has(action);
-  const exact=valid&&b.cloudAction&&s.kind==='rank'&&b.board.choices.length===menu.size&&b.board.choices.every(a=>menu.has(a))&&
-    [4,8,16,24].every(n=>(s.wall<=n)===(b.board.remaining<=n))&&b.board.efficiency.every(([t,d,n,y,c,safe,f])=>{
-      const actual=items.find(i=>i.type===1&&i.tile===t)?.metrics;
-      return actual&&actual.distance===d&&actual.outs===n&&actual.yakuOuts===y&&!!actual.furiten===f&&tileCost(t,s)===c&&
-        JSON.stringify(threats(s).filter(seat=>safeFor(t,s,seat)))===JSON.stringify(safe);
-    });
-  const prior=valid?{action,step:p.step,when:b.when,tile:b.tile,reported:p.receipt?.reported||null,covered:!!b.cloudAction,style:p.style||null,
-    exact:!!exact,effort:p.receipt?.effort||null,requestedEffort:p.receipt?.requestedEffort||null}:null;
+  if(!b?.plans||aheadCycle(s,hand)!==p.cycle){stopAhead(owner);return null;}
+  const sameOffer=b.legal.length===menu.size&&b.legal.every(a=>menu.has(a))&&
+    [4,8,16,24].every(n=>(s.wall<=n)===(b.wall<=n))&&
+    (!s.eventRule||s.kind!=='call'||last.seat===b.from);
+  let current=null;
+  if(sameOffer&&(b.cloudAction||join&&p.inflight&&p.submitted?.has(b))){
+    // New ordinary river tiles may reduce outs. Re-run the chosen column on
+    // the real state; a different cut, wait, yaku or safety invalidates it.
+    try{
+      const realItems=b.full||s.eventRule&&!coachEvents.ordinary(s.eventRule)?items:ruleCandidates(s);
+      current=evaluateAhead(s,b,b.full,realItems,menu,history);
+    }catch{}
+  }
+  const pos=tablePosition(s);
+  const read=()=>{
+    const action=b.cloudAction||b.action;
+    if(!action||!menu.has(action))return null;
+    const cut=action.startsWith('riichi ')||action.startsWith('discard ')?action.split(' ')[1]:null;
+    const protect=cut&&s.threats.length&&pos.gap>=16000&&pos.rank===1&&s.threats.some(seat=>!safeFor(cut,s,seat));
+    return {action,step:p.step,when:b.when,tile:b.tile,reported:b.cloudAction?p.receipt?.reported:null,covered:!!b.cloudAction,style:p.style||null,
+      exact:!!(b.cloudAction&&current&&current.plans[b.slot]===action&&current.facts.has(action)&&current.facts.get(action)===b.facts.get(action)&&!protect),
+      effort:p.receipt?.effort||null,requestedEffort:p.receipt?.requestedEffort||null,receipt:b.cloudAction?p.receipt:null};
+  };
+  if(join&&current&&p.inflight&&p.submitted?.has(b))return {prior:read(),job:p,read};
+  const prior=read();
   if(s.kind!=='call'||!p.done||p.inflight)stopAhead(owner);
-  return prior;
+  return prior?{prior}:null;
 }

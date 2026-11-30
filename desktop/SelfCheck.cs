@@ -39,6 +39,11 @@ internal static class SelfCheck {
         string source=await WaitFor(core,Panel+"?.querySelector('small')?.textContent","本机 S42",6500);
         await core.ExecuteScriptAsync("window.coachTest.checkLayout()");
         await WaitFor(core,"document.body.dataset.layoutCheck","ok",4000);
+        await core.ExecuteScriptAsync("window.coachTest.offer(400,0)");
+        await WaitFor(core,Panel+"?.querySelector('.turn-clock')?.textContent","计时估算已到",4500);
+        string held=await WaitFor(core,Panel+"?.querySelector('strong')?.textContent",tip,2000);
+        if(held!=tip || await core.ExecuteScriptAsync(Panel+"?.querySelector('.cue')?.dataset.state")!="\"final\"")
+            throw new IOException("计时走完后定牌发生变化。");
         await core.ExecuteScriptAsync("window.coachTest.finish()");
         string archive=null;var timer=Stopwatch.StartNew();
         while(timer.ElapsedMilliseconds<12000 && archive==null){
