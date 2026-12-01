@@ -128,7 +128,7 @@ function decisionEvidence(s,items,menu){
       calls.push([action,m.distance,m.outs,!m.open,fixedValueHan,bonus,live]);
     }
     // Pre-kan shapes await a replacement draw. Their final score is unknown.
-    if(m.distance!==0 || c.type===5 || s.players===3)continue;
+    if(m.distance!==0 || c.type===5 || s.players===3&&!coachEvents.sanmaStyle(s))continue;
     const origins=c.type===1?coachEvents.origins(s,c.tile):[];
     for(const [i,origin] of (origins.length?origins:[null]).entries()){
       const value=!origin && c.ready || readyValue(hand,c.groups,s,known,out,origin);
@@ -139,7 +139,12 @@ function decisionEvidence(s,items,menu){
         const scores=plan.wins.filter(w=>w.ron>0).map(w=>w.ron);
         const limit=s.seatWind===0?12000:8000;
         const bigOuts=plan.wins.reduce((n,w)=>n+(w.ron>=limit?w.left:0),0);
-        waits.push([label,plan.ronOuts,scores.length?Math.min(...scores):0,Math.max(0,...plan.wins.map(w=>w.ronMax??w.ron)),Math.round(plan.mean),bigOuts]);
+        const row=[label,plan.ronOuts,scores.length?Math.min(...scores):0,Math.max(0,...plan.wins.map(w=>w.ronMax??w.ron)),Math.round(plan.mean),bigOuts];
+        if(s.players===3){
+          const ownDraw=plan.wins.filter(w=>w.tsumo>0);
+          row.push(ownDraw.reduce((n,w)=>n+w.left,0),ownDraw.length?Math.min(...ownDraw.map(w=>w.tsumo)):0,Math.max(0,...ownDraw.map(w=>w.tsumo)));
+        }
+        waits.push(row);
       }
     }
     if(s.eventRule==='night'&&c.type===1){
@@ -176,7 +181,7 @@ function cloudBoard(s,items,menu,history){
     ...(s.eventRule?{eventRule:s.eventRule,eventContext}:{}),...(custom?{eventPhase:s.kind,eventMoves}:{}),...(chants?{chantRows:chants,
       chantCutHan:[1,2].map(n=>coachEvents.chantHan(coachEvents.advance(chants[s.seat],n))),
       ...(calledRiver?{chantAfterClaim:calledRiver}:{})}:{}),
-    ...(s.players===3?{kitaCounts:s.kitaCounts}:{}),...(north?{afterKita:[north.distance,north.outs]}:{}),
+    ...(s.players===3?{kitaCounts:s.kitaCounts,...(s.matchLength?{matchLength:s.matchLength}:{})}:{}),...(north?{afterKita:[north.distance,north.outs]}:{}),
     fromSeat:s.kind==='call' && last?.type==='discard'?last.seat:null,
     efficiency:items.filter(c=>c.type===1).map(c=>[c.tile,c.metrics.distance,c.metrics.outs,c.metrics.yakuOuts,
       tileCost(c.tile,s),opponents.filter(i=>safeFor(c.tile,s,i)),!!c.metrics.furiten]),
@@ -186,7 +191,7 @@ function ownerOf(sender){return [sender.tab?.id,sender.frameId,sender.documentId
 const tileSetKey=tiles=>[...tiles].sort().join(',');
 const meldKey=groups=>groups.map(g=>[!!g.closed,tileSetKey(g.tiles)]);
 function publicPosition(s){
-  return JSON.stringify([s.eventRule,s.dragonSeat,s.outSeats,s.starPool,s.openTiles,s.fateCounts,s.spellCode,s.burstState,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
+  return JSON.stringify([s.eventRule,s.matchLength,s.dragonSeat,s.outSeats,s.starPool,s.openTiles,s.fateCounts,s.spellCode,s.burstState,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
     s.rivers,s.threats,s.passedRiichi,!!s.riichi,!!s.furiten,s.kitaCounts,s.tableMelds?.map((g,i)=>i===s.seat?null:meldKey(g))]);
 }
 function rememberMeld(t,pick,receipt){

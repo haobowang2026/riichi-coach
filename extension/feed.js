@@ -678,6 +678,15 @@
     if(bytes.length<3 || bytes.length>1048576 || bytes[0]!==1) return;
     const outer=fields(bytes.subarray(1));
     const method=str(outer,1);
+    if(method==='.lq.NotifyMatchGameStart'||method==='.lq.NotifyRoomGameStart'||method==='.lq.NotifyContestGameStart'){
+      // Only the public queue number is needed. Other room-start metadata stays in the game.
+      let mode=null;
+      if(method==='.lq.NotifyMatchGameStart'){
+        try{mode=first(fields(first(outer,2)),4);}catch{return;}
+      }
+      const format=[18,20,22,24,26,32].includes(mode)?'south':[17,19,21,23,25,31].includes(mode)?'east':'';
+      document.dispatchEvent(new CustomEvent('local-riichi-match-format-v1',{detail:format}));return;
+    }
     if(method==='.lq.NotifyGameEndResult' && socket===activeSocket){
       const handKey=round?.key||endedKey||suspended?.round.key;
       if(!handKey)return;

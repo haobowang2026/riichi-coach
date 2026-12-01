@@ -12,6 +12,7 @@ function valueRouteName(id){
   if(kind==='mixed')return '三色同顺（'+[+suit,+suit+1,+suit+2].join('')+'）';
   if(kind==='tanyao')return '断幺九';
   if(kind==='honor')return guideTile(suit+'z')+'役牌';
+  if(kind==='orphans')return '国士无双';
   return kind==='pairs'?'七对子':'对对和';
 }
 function valueAction(c){
@@ -86,12 +87,20 @@ function valueStats(c,s,left,cache){
     const newPairs=Math.max(0,7-pairs-liveSingles);
     if(counts.filter((n,i)=>n===0&&left[i]>=2).length>=newPairs){
       const outs=counts.reduce((n,v,i)=>n+((v===1||(!v&&newPairs&&left[i]>=2))?left[i]:0),0);
-      let bonus=0;
+      let bonus=northBonus(s,s.seat);
       for(let i=0;i<34;i++)if(counts[i]>=2){
         bonus+=2*tileCost(tileTypes[i],s);
         if(tileTypes[i][0]==='5')bonus+=Math.min(2,tiles.filter(t=>t==='0'+tileTypes[i][1]).length);
       }
       add('pairs',6-pairs+newPairs,outs,2,bonus);
+    }
+  }
+  if(coachEvents.sanmaStyle(s)==='value'&&!fixed.length){
+    const ends=tileTypes.map((t,i)=>t[1]==='z'||t[0]==='1'||t[0]==='9'?i:-1).filter(i=>i>=0);
+    const missing=ends.filter(i=>!counts[i]),pair=ends.some(i=>counts[i]>=2);
+    if(missing.length<=3&&missing.every(i=>left[i])&&(pair||ends.some(i=>counts[i]+left[i]>=2))){
+      const outs=ends.reduce((n,i)=>n+(!counts[i]||!pair&&counts[i]===1?left[i]:0),0);
+      add('orphans',missing.length-Number(pair),outs,13,0);
     }
   }
   if(fixed.every(g=>g.tiles.every(t=>normal(t)===normal(g.tiles[0]))) && fixed.length+pairs>=4){
@@ -200,8 +209,69 @@ function nextDrawValue(s,c,known,deadline){
   }
   return {live,large,mean:copies?Math.round(mass/copies):0,mass};
 }
+function southWaitChoice(s,items,seed){
+  if(!items.some(c=>c.type<=3&&c.metrics.distance===0))return null;
+  const known=knownCounts(s),enemies=threats(s),protect=coachEvents.sanmaStyle(s)==='protect';
+  let best=null;
+  for(const c of items){
+    if(c.type>3||c.metrics.distance!==0||protect&&c!==seed)continue;
+    const cut=c.type===1?c.tile:c.follow;
+    const ready=c.ready||(c.ready=readyValue(afterMove(c),c.groups,s,known,cut));
+    for(const line of ready.plans){
+      const tsumo=line.wins.reduce((sum,w)=>sum+(w.tsumo?w.left:0),0);
+      const copies=line.ronOuts+.35*tsumo;
+      if(!copies)continue;
+      const mass=line.mass+.35*line.wins.reduce((sum,w)=>sum+w.left*w.tsumo,0);
+      const risk=cut?danger(cut,s,enemies):0;
+      const score=mass/Math.sqrt(copies)*Math.pow(.72,risk)-(line.reach&&!s.riichi?(protect?3600:800):0);
+      if(!best||score>best.score||score===best.score&&valueAction(c)<valueAction(best.pick))best={pick:c,reach:line.reach,score,line};
+    }
+  }
+  return best;
+}
+function southRoutes(s,items){
+  const candidates=items.filter(c=>c.type<=3&&c.metrics.outs>0);
+  if(candidates.length<2||s.wall<12)return null;
+  const base=Math.min(...candidates.map(c=>c.metrics.distance));
+  if(base<0||base>3)return null;
+  const enemies=threats(s),width=Math.max(...candidates.filter(c=>c.metrics.distance===base).map(c=>c.metrics.outs));
+  const delay=s.wall>=26&&!enemies.length?1:0;
+  if(base===0){
+    const wait=southWaitChoice(s,items,null);
+    if(!delay||wait&&(wait.line.mean>=3900||wait.line.ronOuts>=5))return null;
+  }
+  const comparable=candidates.filter(c=>c.metrics.distance<=base+delay&&
+    (c.metrics.distance>base||c.metrics.outs>=Math.max(1,Math.ceil(width*.50))));
+  if(comparable.length<2)return null;
+  const known=knownCounts(s),cache=new Map(),left=tileTypes.map(t=>/^[2-8]m$/.test(t)?0:4-(known[t]||0));
+  const lines=new Map(comparable.map(c=>[c,valueStats(c,s,left,cache)]));
+  const risk=c=>c.type===0?0:danger(c.type===1?c.tile:c.follow,s,enemies);
+  const safe=Math.min(...comparable.map(risk));
+  let best=null;
+  for(const c of comparable)for(const line of lines.get(c).values()){
+    const extra=line.d-base,han=line.han+line.bonus;
+    if(extra>delay||line.outs<(extra>0?6:3)||han<(extra>0?5:3))continue;
+    if(enemies.length&&risk(c)>safe&&(enemies.length>1||line.d>1||han<5||s.wall<18))continue;
+    const rivals=comparable.filter(b=>{
+      if(b===c)return false;
+      const alt=lines.get(b).get(line.id);
+      return !alt||alt.d>line.d||alt.han+alt.bonus<han;
+    });
+    if(!rivals.length)continue;
+    const score=Math.min(13,han)-Math.max(0,extra)*1.8-.6*(c.metrics.distance-base)
+      +Math.min(24,line.outs)/28+Math.min(1,c.metrics.outs/width)*.65-risk(c)*.9
+      -(c.type===1?Math.max(0,tileCost(c.tile,s))*.25:0);
+    if(!best||score>best.score||score===best.score&&(c.metrics.outs>best.pick.metrics.outs||
+      c.metrics.outs===best.pick.metrics.outs&&valueAction(c)<valueAction(best.pick)))best={pick:c,line,rivals,score};
+  }
+  if(!best)return null;
+  const compare=best.rivals.slice().sort((a,b)=>a.metrics.distance-b.metrics.distance||b.metrics.outs-a.metrics.outs)[0];
+  return {...best,compare,lines,comparable,forecast:null};
+}
 function compareValueRoutes(s,items){
-  if(!['rank','call'].includes(s.kind)||s.riichi||items.length<2||s.wall<22||threats(s).length)return null;
+  if(!['rank','call'].includes(s.kind)||s.riichi||items.length<2)return null;
+  if(coachEvents.sanmaStyle(s)==='value')return southRoutes(s,items);
+  if(s.wall<22||threats(s).length)return null;
   const pos=tablePosition(s);if(pos.protect)return null;
   const candidates=items.filter(c=>c.type<=3);
   const base=Math.min(...items.map(c=>c.metrics.distance));
@@ -268,11 +338,15 @@ function valueGuide(plan,chosen,s){
   const target=valueRouteName(line.id),cut=valueChoiceLabel(pick,s),second=valueChoiceLabel(other,s);
   const cost=pick.type===1?tileCost(pick.tile,s):0;
   const compare=alt?(alt.d>line.d?'这条路线退到'+alt.d+'向听':'这条路线有'+alt.outs+'枚进张，相关宝牌价值 '+alt.bonus+' 番'):'这条大牌路线更远或已被拆开';
-  const cue=follows?'追'+target:'追分备选 · '+cut+'走'+target;
-  const speed=pick.metrics.outs===other.metrics.outs?'两种选择的全手进张同为'+pick.metrics.outs+'枚。':
+  const south=coachEvents.sanmaStyle(s)==='value',han=line.han+line.bonus;
+  const limit=han>=13?'役满':han>=11?'三倍满':han>=8?'倍满':han>=6?'跳满':han>=5?'满贯':'';
+  const cue=(follows?'追'+target:'追分备选 · '+cut+'走'+target)+(south&&limit?' · '+limit+'机会':'');
+  const speed=south&&pick.metrics.distance!==other.metrics.distance?
+    cut+'后全手'+guideProgress(pick.metrics.distance)+'，'+pick.metrics.outs+'枚进张。'+second+'后全手'+guideProgress(other.metrics.distance)+'，'+other.metrics.outs+'枚进张。':
+    pick.metrics.outs===other.metrics.outs?'两种选择的全手进张同为'+pick.metrics.outs+'枚。':
     '两种选择的全手进张分别为'+pick.metrics.outs+'和'+other.metrics.outs+'枚。';
   const bonus=line.bonus>0?'，现有相关宝牌 '+line.bonus+' 番':line.bonus<0?'，现有宝牌与影牌净值 '+line.bonus+' 番':'';
-  const detail=cut+'可留'+target+'，役种'+line.han+'番'+bonus+'。路线'+line.d+'向听，'+line.outs+'枚未见进张。'+
+  const detail=cut+'可留'+target+'，'+(line.id==='orphans'?'役满':'役种'+line.han+'番')+bonus+'。路线'+line.d+'向听，'+line.outs+'枚未见进张。'+
     second+'则'+compare+'。'+speed+
     (pick===plan.pick && other===plan.compare && plan.forecast && plan.forecast[0].large!==plan.forecast[1].large?
       '按可见牌推算，下一摸能听到满贯荣和张的进张分别有'+plan.forecast[0].large+'枚和'+plan.forecast[1].large+'枚。':'')+

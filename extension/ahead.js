@@ -8,7 +8,7 @@ function aheadCycle(s,hand){
   return JSON.stringify([s.aheadRound,s.roundNumber,s.seat,s.rivers[s.seat].length,[...hand].sort()]);
 }
 function aheadSituation(s){
-  return JSON.stringify([s.players,s.wind,s.seatWind,s.scores,s.honba,s.sticks,s.indicators,s.riichi,!!s.furiten,
+  return JSON.stringify([s.players,s.matchLength,s.wind,s.seatWind,s.scores,s.honba,s.sticks,s.indicators,s.riichi,!!s.furiten,
     s.threats,s.tableMelds,s.openCounts,s.kitaCounts,s.eventRule,s.dragonSeat,s.outSeats,s.spellCode,s.gaps,
     s.burstState,s.fateCounts,s.openTiles,s.starPool,s.wild,s.reachBet,s.doubleReach,
     s.threats.map(seat=>[s.rivers[seat],s.passedRiichi?.[seat]||[]])]);
@@ -106,7 +106,7 @@ function aheadPlans(v,items,menu,baseline,board){
   const defense=v.kind==='call'?'pass':viable.slice().sort((a,b)=>a.risk-b.risk||pace(a,b))[0]?.action;
   const waits=board?.waits?.filter(r=>r[1]>0&&menu.has(r[0])).sort((a,b)=>b[1]*b[4]-a[1]*a[4]);
   const route=board?null:valuePlan(v,items);
-  const value=board?.value?.favor||waits?.[0]?.[0]||options.find(o=>o.c===route?.pick)?.action||normal;
+  const value=coachEvents.sanmaStyle(v)==='value'?normal:board?.value?.favor||waits?.[0]?.[0]||options.find(o=>o.c===route?.pick)?.action||normal;
   return [normal,fast,value,threats(v).length&&defense?defense:normal];
 }
 function aheadEvidence(s,items,menu,action){
@@ -129,7 +129,8 @@ function aheadEvidence(s,items,menu,action){
 }
 function evaluateAhead(v,row,full,items,menu,history){
   if(!menu.size)return {...row};
-  const local=full&&v.players===4?coachDecision(v,items)?.advice:v.kind==='rank'?rankDiscards(v):adviseCall(v);
+  const local=coachEvents.sanmaStyle(v)?decisionReply(v,items,null,performance.now()).advice:
+    full&&v.players===4?coachDecision(v,items)?.advice:v.kind==='rank'?rankDiscards(v):adviseCall(v);
   const board=full?cloudBoard(v,items,menu,history):null;
   const plans=aheadPlans(v,items,menu,aheadAction(local),board);
   const facts=new Map([...new Set(plans)].filter(m=>menu.has(m)).map(m=>[m,aheadEvidence(v,items,menu,m)]));
@@ -203,7 +204,7 @@ function startAhead(s,history,sender){
      s.hand.length!==13-3*s.groups.length||s.eventRule&&!coachEvents.ordinary(s.eventRule)&&
      !['asura','fever','eclipse','dragon','comeback','ancient','vulture'].includes(s.eventRule)){stopAhead(owner);return null;}
   const cycle=aheadCycle(s,s.hand),critical=aheadSituation(s),old=aheadByView.get(owner);
-  const spendKey=JSON.stringify([s.aheadRound,s.seat,s.rivers[s.seat].length,[...s.hand].sort()]);
+  const spendKey=JSON.stringify([s.aheadRound,s.matchLength,s.seat,s.rivers[s.seat].length,[...s.hand].sort()]);
   const intact=old&&old.cycle===cycle&&old.critical===critical&&old.count<=history.events.length&&
     old.prefix===JSON.stringify(history.events.slice(0,old.count));
   if(intact){old.liveFaces=new Set(aheadLiveFaces(s));return aheadSummary(old);}

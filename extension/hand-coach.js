@@ -174,7 +174,7 @@ function tablePosition(s) {
   const gap=rank===1?mine-Math.max(...rivals):Math.max(...rivals)-mine;
   const next=rank>1?Math.min(...rivals.filter(v=>v>mine))-mine:0;
   const standing=(tied?'并列':'')+'第'+rank+'，'+(rank===1?(gap?'领先第二 '+gap+' 点':'首位同点'):'距首位 '+gap+' 点');
-  return {rank,gap,next,standing,protect:rank===1 && gap>=8000};
+  return {rank,gap,next,standing,protect:rank===1 && gap>=(coachEvents.sanmaStyle(s)?coachEvents.southLead:8000)};
 }
 function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=valuePlan(s,items)) {
   if(!items.length)return null;

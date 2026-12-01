@@ -6,6 +6,12 @@ const coachEvents=(()=>{
     vulture:'强夺之战',ancient:'乱斗之间（古役场）',trial:'试炼之道',league:'龙争虎斗',summer:'一姬当千'});
   const special=id=>Object.hasOwn(names,id);
   const ordinary=id=>['trial','league','summer'].includes(id);
+  const southLead=24000;
+  function sanmaStyle(s){
+    if(s.players!==3||s.matchLength!=='south'||s.eventRule&&!ordinary(s.eventRule))return null;
+    const margin=s.scores[s.seat]-Math.max(...s.scores.filter((_,i)=>i!==s.seat));
+    return margin>=southLead?'protect':'value';
+  }
   const allowed=(id,n)=>special(id)&&(n===4||n===3&&['league','summer'].includes(id));
   const bloodEnd=id=>['asura','blood','wild'].includes(id);
   const phases={exchange:['asura','blood','wild'],star:['stars'],gap:['blood'],unveil:['night'],lock:['night'],give:['vulture']};
@@ -115,6 +121,10 @@ const coachEvents=(()=>{
   const betBonus=n=>n===10000?4:n===5000?2:0;
   function payments(s,ron,tsumo,deposit=0,discard=null){
     const base=ron?.defen||0,sum=tsumo?.defen||0;
+    if(s.players===3){
+      const actual=(tsumo?.fenpei||[]).slice(0,3).reduce((n,v)=>n+Math.max(0,-v),0);
+      return {ron:base,tsumo:actual};
+    }
     if(s.eventRule==='comeback'){
       const factor=multiple(s.scores[s.seat]-deposit);
       return {ron:base*factor,tsumo:sum*factor};
@@ -156,12 +166,13 @@ const coachEvents=(()=>{
   }
   function scoreParams(s,extra={}){
     const p=scoring.hule_param({zhuangfeng:s.wind,menfeng:s.seatWind,...extra});
+    if(s.players===3){p.sanma=true;p.kitaBonus=(s.kitaCounts?.[s.seat]||0)*(1+visibleValue('4z',s));}
     if(bloodEnd(s.eventRule))p.rule={...p.rule,'役満パオあり':false};
     if(s.eventRule==='ancient')p.localYaku={open:s.groups?.filter(g=>!g.closed).length||0,...s.localWin};
     if(spell(s,1,4))p.tripleSimples=true;
     return p;
   }
-  return {names,special,doraOf,visibleValue,doraCounts,chants,advance,chantHan,origins,preferredOrigin,projected,
+  return {names,special,sanmaStyle,southLead,doraOf,visibleValue,doraCounts,chants,advance,chantHan,origins,preferredOrigin,projected,
     multiple,bets,betBonus,payments,situation,ordinary,allowed,bloodEnd,phases,spells,spellHints,cards,spell,cost,markedLoss,instructions,scoreParams};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=coachEvents;

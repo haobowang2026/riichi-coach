@@ -1100,7 +1100,7 @@ function get_hupai(mianzi, hudi, pre_hupai, post_hupai, rule) {
     return hupai;
 }
 
-function get_post_hupai(shoupai, rongpai, baopai, fubaopai) {
+function get_post_hupai(shoupai, rongpai, baopai, fubaopai, sanma) {
 
     let new_shoupai = shoupai.clone();
     if (rongpai) new_shoupai.zimo(rongpai);
@@ -1112,7 +1112,7 @@ function get_post_hupai(shoupai, rongpai, baopai, fubaopai) {
 
     let n_baopai = 0;
     for (let p of baopai) {
-        p = Majiang.Shan.zhenbaopai(p);
+        p = sanma && p == 'm1' ? 'm9' : Majiang.Shan.zhenbaopai(p);
         const regexp = new RegExp(p[1],'g');
         for (let m of suitstr) {
             if (m[0] != p[0]) continue;
@@ -1130,7 +1130,7 @@ function get_post_hupai(shoupai, rongpai, baopai, fubaopai) {
 
     let n_fubaopai = 0;
     for (let p of fubaopai || []) {
-        p = Majiang.Shan.zhenbaopai(p);
+        p = sanma && p == 'm1' ? 'm9' : Majiang.Shan.zhenbaopai(p);
         const regexp = new RegExp(p[1],'g');
         for (let m of suitstr) {
             if (m[0] != p[0]) continue;
@@ -1266,7 +1266,8 @@ function hule(shoupai, rongpai, param) {
 
     let pre_hupai  = get_pre_hupai(param.hupai);
     let post_hupai = get_post_hupai(shoupai, rongpai,
-                                    param.baopai, param.fubaopai);
+                                    param.baopai, param.fubaopai, param.sanma);
+    if (param.kitaBonus) post_hupai.push({ name: '抜きドラ', fanshu: param.kitaBonus });
 
     for (let mianzi of hule_mianzi(shoupai, rongpai)) {
 

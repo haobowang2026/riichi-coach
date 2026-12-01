@@ -32,6 +32,10 @@ function cleanBoard(x){
     choices:list(x.choices,200,a=>{if(typeof a!=='string'||a.length>60)invalid();return a;})};
   if(!board.hand.length||!board.choices.length||new Set(board.choices).size!==board.choices.length)invalid();
   if(event)board.eventRule=event;
+  if(x.matchLength!=null){
+    if(players!==3||!['east','south'].includes(x.matchLength))invalid();
+    board.matchLength=x.matchLength;
+  }
   if(event){
     const c={};
     if(event==='dragon')c.dragonSeat=seat(ctx.dragonSeat);
@@ -131,13 +135,18 @@ function cleanBoard(x){
   board.waits=list(x.waits||[],100,r=>{
     const row=[action(r[0]),integer(r[1],0,136),integer(r[2],0,1000000),integer(r[3],r[2],1000000)];
     if(r.length>4)row.push(integer(r[4],row[2],row[3]),integer(r[5],0,row[1]));
+    if(r.length>6){
+      if(!eventRules.sanmaStyle(board)||r.length!==9)invalid();
+      row.push(integer(r[6],0,108),integer(r[7],0,1000000),integer(r[8],r[7],1000000));
+    }
     return row;
   });
   if(x.value){
     const v=x.value;
-    if(typeof v.id!=='string'||!/^(?:(?:half|flush|straight)-[mps]|(?:mixed|honor)-[1-7]|pairs|triplets|tanyao)$/.test(v.id))invalid();
-    const rows=list(v.rows,14,r=>[action(r[0]),integer(r[1],1,3),integer(r[2],1,136),
-      r[3]===null?null:integer(r[3],0,4),integer(r[4],0,136),integer(r[5],0,6),integer(r[6],-80,180)]);
+    const chase=eventRules.sanmaStyle(board)==='value';
+    if(typeof v.id!=='string'||!(/^(?:(?:half|flush|straight)-[mps]|(?:mixed|honor)-[1-7]|pairs|triplets|tanyao)$/.test(v.id)||chase&&v.id==='orphans'))invalid();
+    const rows=list(v.rows,14,r=>[action(r[0]),integer(r[1],chase?0:1,chase?4:3),integer(r[2],1,136),
+      r[3]===null?null:integer(r[3],0,4),integer(r[4],0,136),integer(r[5],0,v.id==='orphans'?13:6),integer(r[6],-80,180)]);
     if(rows.length<2||new Set(rows.map(r=>r[0])).size!==rows.length||rows[0][0]!==action(v.favor)||rows[0][3]===null)invalid();
     board.value={id:v.id,favor:v.favor,rows};
     if(v.forecast){
@@ -165,7 +174,7 @@ function cleanAhead(rows){
       held.splice(held.indexOf(face),1);
     }else if(b.offered!==face||b.fromSeat===null||b.fromSeat===b.seat||!b.choices.includes('pass'))invalid();
     if(held.length!==13-3*b.melds[b.seat].length)invalid();
-    const key=JSON.stringify([held.sort(),b.players,b.seat,b.seatWind,b.roundWind,b.handNo,b.honba,b.sticks,b.scores,b.melds,b.riichi,b.doraIndicators,b.eventRule]);
+    const key=JSON.stringify([held.sort(),b.players,b.matchLength,b.seat,b.seatWind,b.roundWind,b.handNo,b.honba,b.sticks,b.scores,b.melds,b.riichi,b.doraIndicators,b.eventRule]);
     if(anchor!==null&&anchor!==key||keys.has(row.when+face))invalid();
     if(!Array.isArray(row.plans)||row.plans.length!==aheadStyles.length||row.plans.some(a=>!b.choices.includes(a)))invalid();
     anchor=key;keys.add(row.when+face);
@@ -177,7 +186,7 @@ function aheadInput(rows){
   if(first.when==='draw')base.splice(base.indexOf(first.tile),1);else rivers[b.fromSeat].pop();
   const current={...modelInput(b),hand:packTiles(base.sort()),rivers:rivers.map(packTiles)};
   const state={};
-  for(const k of ['round','seat','wind','scores','hand','rivers','doraIndicators','melds','riichi','additionalGenbutsu','honba_sticks','eventRule','eventContext','players','extractedNorthBySeat','furiten']){
+  for(const k of ['round','seat','wind','scores','hand','rivers','doraIndicators','melds','riichi','additionalGenbutsu','honba_sticks','eventRule','eventContext','players','matchLength','sanmaStrategy','extractedNorthBySeat','furiten']){
     if(current[k]!==undefined)state[k]=current[k];
   }
   state.remainingBeforeDraw=b.remaining+1;
@@ -281,6 +290,7 @@ function describeCall(row,wait){
   if(live!=null)facts.push(live+' improving copies reach live yaku-ron tenpai');
   if(wait)facts.push(wait[1]+' live ron copies at '+(wait[2]===wait[3]?wait[2]:wait[2]+'-'+wait[3])+' points');
   if(wait?.length>=6)facts.push(wait[5]+' of those reach mangan');
+  if(wait?.length===9)facts.push(wait[6]+' live tsumo copies for '+wait[7]+'-'+wait[8]+' points from two payers');
   return facts.join(', ');
 }
 function describeDiscards(rows,moves){
@@ -345,6 +355,8 @@ function modelInput(board){
   }
   if(board.players===3){
     packet.players=3;
+    if(board.matchLength)packet.matchLength=board.matchLength;
+    const style=eventRules.sanmaStyle(board);if(style)packet.sanmaStrategy=style;
     if(board.kitaCounts)packet.extractedNorthBySeat=board.kitaCounts;
     if(board.afterKita)packet.beforeReplacement={shanten:board.afterKita[0],unseenImprovingCopies:board.afterKita[1]};
   }
@@ -357,7 +369,7 @@ function modelInput(board){
   if(board.drawn)packet.drawn=board.drawn;
   if(board.value){
     const v=board.value,[kind,suit]=v.id.split('-');
-    const route={half:'half flush',flush:'full flush',straight:'straight 123/456/789',mixed:'mixed triple sequence',pairs:'seven pairs',triplets:'all triplets',tanyao:'all simples',honor:'value honor set'}[kind];
+    const route={half:'half flush',flush:'full flush',straight:'straight 123/456/789',mixed:'mixed triple sequence',pairs:'seven pairs',triplets:'all triplets',tanyao:'all simples',honor:'value honor set',orphans:'thirteen orphans'}[kind];
     packet.valueRoute={target:[route,suit].filter(Boolean).join(' '),favor:moves.get(v.favor),
       rows:v.rows.map(([a,...stats])=>[moves.get(a),...stats])};
     if(v.forecast)packet.valueRoute.nextDraw=v.forecast.map(([a,...stats])=>[moves.get(a),...stats]);
@@ -379,6 +391,11 @@ function modelInput(board){
   if(noRon.length)packet.ronCheck='IDs '+noRon.join('/')+' are tenpai with no live ordinary ron; compare tsumo or reshaping.';
   return packet;
 }
+function southInstruction(style){
+  if(style==='value')return 'Three-player South, from East 1 onward. Prefer high variance and attainable mangan, haneman or better. Accept narrower live outs or one extra shanten early for a concrete high-value route. A large deficit still calls for attack. Weigh open/closed yaku, visible dora, live waits and two-payer tsumo. Keep North when essential to a live thirteen-orphans or pairs route. Future riichi and ura are conditional. A valuable one-shanten or tenpai can push one threat.';
+  if(style==='protect')return 'Three-player South. Our lead over second is at least 24000. Protect first with safe discards and reliable wins. Avoid speculative extra shanten or a risky riichi.';
+  return '';
+}
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
   if(packet.s42Move)parts.push('s42Move is the verified four-player specialist choice. Weigh any switch against its safety, live waits and payout. With a large first-place lead, protect genbutsu against declared riichi unless the gain justifies exposure.');
@@ -390,8 +407,11 @@ function instructionsFor(packet){
   if(packet.eventRule==='fever')parts.push('Dora Fever: three initial dora indicators, maximum five. Count each successor once per marker, red separately. Dora needs a yaku. Compare larger payouts for all players; unknown ura excluded from estimates.');
   if(packet.eventRule==='chant')parts.push('Chanting: each seat row is [last cut (0 none,1 held,2 drawn), run, longest held, longest drawn] in its remaining river. Each category adds 1/2/3/5/12 han at held 3/6/9/12/18 or drawn 3/5/7/9/12. A claimed discard leaves that river. bonusAfterHandOrDrawCut gives our two projected totals. Discarding the drawn face uses the drawn copy unless marked held. Same shape and safety, different bonus. Ron estimates include that choice. Balance bonus against speed, yaku and opponents.');
   if(packet.players===3)parts.push('Sanma: three seats, no chi or 2m-8m; 1m/9m indicate each other. Kita extracts North for a replacement draw and bonus dora, keeps the hand closed and does not provide a yaku. Standard ranked tsumo pays from two opponents. Use the offered menu.');
+  if(packet.sanmaStrategy)parts.push(southInstruction(packet.sanmaStrategy)+' Final three fields in a waits row give live tsumo copies, minimum and maximum collected from both opponents.');
   if(packet.shapeByShanten)parts.push('Use the computed tradeoffs: shapeByShanten groups [move ID, unseen outs] best first at each distance. Compare speed, hand value and defense without recounting the tiles.');
-  if(packet.valueRoute)parts.push('valueRoute rows: ID, overall shanten, unseen improving copies, target shanten (null means outside search or blocked), target improving copies, yaku han if achieved, compatible visible bonus. Prefer favor when safety and speed are close, especially behind first. Avoid breaking the suit or pairs just for a marginal gain in outs. Check bonus sacrificed, existing faster value and defense; route points are conditional.');
+  if(packet.valueRoute)parts.push('valueRoute rows: ID, overall shanten, unseen improving copies, target shanten (null means outside search or blocked), target improving copies, yaku han if achieved, compatible visible bonus. '+
+    (packet.sanmaStrategy==='value'?'Favor a credible larger payout even at the measured one-shanten cost early. ':'Prefer favor when safety and speed are close, especially behind first. ')+
+    'Check bonus sacrificed, faster scoring options and defense. Route points are conditional.');
   if(packet.valueRoute?.nextDraw)parts.push('nextDraw: ID, next-draw copies reaching live ron tenpai, subset with any mangan ron wait, copy-weighted ordinary ron value on the best live payout line. Assumes ordinary draws, current indicators, and riichi if eligible.');
   if(packet.waits)parts.push('waits: ID, live ron copies, min and max ron before honba/sticks, then optional copy-weighted mean and number paying at least mangan. Weigh the live payout distribution and points needed for position.');
   if(packet.pushFold)parts.push('Multiple riichi: weigh live ron outs, payouts and the pot against a safer cut and its shanten cost. Genbutsu protects only against its listed opponent.');
@@ -611,6 +631,7 @@ class PlanService{
         const binding=ahead&&!Array.isArray(board);
         const packet=ahead?(binding?bindingInput(board):aheadInput(board)):modelInput(board);
         let instruction=ahead?'Riichi. Choose ONE plan for our waiting hand to optimize first-place chances. 1 balanced local line, 2 prioritize speed with a yaku, 3 pursue hand value, 4 defend against current threats. Weigh points needed to catch first or protect a lead, live waits and risk. Conditional examples show possible draws or public offers. Each alternative lists move, shanten and unseen improvements. byStrategy gives its 1-based alternative index for each plan.':instructionsFor(packet);
+        if(ahead&&packet.state?.sanmaStrategy)instruction+=' '+southInstruction(packet.state.sanmaStrategy);
         if(ahead)instruction+=binding?' Approve the concrete action for EVERY trigger in table. D=our draw, L=upstream discard with chi available, P=discard offering pon/kan. In moves the four slots follow strategy order, a single move applies to all, and * means the drawn tile. Return a single integer 1-4 to approve that column throughout. If a branch needs a different listed move, return [default,["D3s",slot],...] with only the exceptions. No commentary.':' Respond only with the strategy number.';
         const result=await this.client.streamResponse({model:model.slug,instructions:instruction,input:JSON.stringify(packet),signal:controller.signal,
           ...(['fast','priority'].includes(tier)?{serviceTier:tier}:{}),

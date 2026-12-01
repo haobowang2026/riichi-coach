@@ -29,6 +29,7 @@
     clockLine=root.querySelector('.turn-clock');
     ruleSelect=root.querySelector('.rule-select');
     const blank=new Option('请选择活动','');blank.disabled=true;ruleSelect.add(blank);ruleSelect.add(new Option('通常规则','standard'));
+    for(const [label,key] of [['三人南 · 追大牌','sanma-south'],['三人东 · 通常','sanma-east']])ruleSelect.add(new Option(label,key));
     for(const [label,ids] of [
       ['换牌与选摸',['asura','blood','wild','stars','vulture']],
       ['明牌与暗牌',['opened','mirror','night','fate']],
@@ -51,7 +52,10 @@
   function syncRuleUI(){
     if(!ruleSelect)return;
     const players=coachJournal.players();
-    for(const op of ruleSelect.options)op.disabled=!op.value||!!players&&coachEvents.special(op.value)&&!coachEvents.allowed(op.value,players);
+    for(const op of ruleSelect.options){
+      op.hidden=op.value.startsWith('sanma-')&&players!==3;
+      op.disabled=!op.value||op.hidden||!!players&&coachEvents.special(op.value)&&!coachEvents.allowed(op.value,players);
+    }
     const rule=coachJournal.selection();ruleSelect.value=rule||(coachJournal.needsRule()?'':'standard');
     const s=latestState;
     const need=s&&Number.isInteger(s.seat)&&(rule==='dragon'&&!Number.isInteger(s.dragonSeat)||
@@ -224,6 +228,7 @@
       // Keep latestState as the original public observation. Official data
       // immediately supersedes a manually confirmed, scoped display value.
       m.state={...m.state};delete m.state.eventRule;if(eventName)m.state.eventRule=selected;
+      if(m.state.players===3&&coachJournal.matchLength())m.state.matchLength=coachJournal.matchLength();
       const vals=manualRule?.values;
       if(!ruleInputs?.hidden && vals?.length&&vals.every(n=>n>0)){
         if(selected==='dragon'&&vals.length===1)m.state.dragonSeat=(m.state.seat+vals[0]-1)%4;

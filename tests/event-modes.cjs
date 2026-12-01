@@ -5,7 +5,7 @@ const root=path.join(__dirname,'../extension');let receive;
 const ctx=vm.createContext({performance,chrome:{runtime:{onMessage:{addListener(f){receive=f;}}}}});
 ctx.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(path.join(root,n),'utf8'),ctx,{filename:n}));
 ctx.importScripts('worker.js');
-const a=vm.runInContext('({coachEvents,eventTurns,eventCandidates,knownCounts,readyValue,modelOptions,cloudMenu,cloudBoard,verifiedPick,decisionReply,scoring,pointShape})',ctx);
+const a=vm.runInContext('({coachEvents,eventTurns,eventCandidates,knownCounts,readyValue,modelOptions,cloudMenu,cloudBoard,verifiedPick,decisionReply,scoring,pointShape,ruleCandidates,valuePlan,aheadAction,aheadBranch,aheadSituation})',ctx);
 const e=a.coachEvents,t=a.eventTurns,plain=x=>JSON.parse(JSON.stringify(x)),tiles=s=>s?s.split(' '):[];
 const h=tiles('2m 3m 4p 5p 6p 2s 3s 4s 6s 7s 8s 2p 2p 7z');
 const state=(id,extra={})=>({eventRule:id,players:4,seat:1,seatWind:1,wind:0,kind:'rank',step:0,roundNumber:1,

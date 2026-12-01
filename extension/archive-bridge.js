@@ -3,14 +3,27 @@ const coachJournal=(() => {
   let round=null,cursor=null;
   const steps=new Map();
   const ruleKey='riichi-coach-match-rule-v1';
+  const formatKey='riichi-coach-next-format-v1';
+  const formatOf=rule=>rule==='sanma-south'?'south':rule==='sanma-east'?'east':null;
+  function validRule(rule,players){
+    return ['standard','other'].includes(rule)||!!formatOf(rule)&&(!players||players===3)||
+      (players?coachEvents.allowed(rule,players):coachEvents.special(rule));
+  }
   let chosen=null,lastHand=null,openingMarkers=null,needsVariant=false;
+  let nextFormat=null;
   try{
     const v=JSON.parse(sessionStorage.getItem(ruleKey));
-    if(v && (['standard','other'].includes(v.rule)||coachEvents.special(v.rule)) && (v.hand===null||typeof v.hand==='string'))chosen=v;
+    if(v && validRule(v.rule) && (v.hand===null||typeof v.hand==='string'))chosen=v;
+    nextFormat=JSON.parse(sessionStorage.getItem(formatKey));
   }catch{}
+  document.addEventListener('local-riichi-match-format-v1',e=>{
+    if(!['','east','south'].includes(e.detail))return;
+    nextFormat={format:e.detail,at:Date.now()};
+    try{sessionStorage.setItem(formatKey,JSON.stringify(nextFormat));}catch{}
+  });
   function saveChoice(){try{if(chosen)sessionStorage.setItem(ruleKey,JSON.stringify(chosen));else sessionStorage.removeItem(ruleKey);}catch{}}
   function selectRule(rule){
-    if(!['standard','other'].includes(rule) && (!coachEvents.special(rule)||lastHand&&!coachEvents.allowed(rule,lastHand.players)))return false;
+    if(!validRule(rule,lastHand?.players))return false;
     chosen={rule,hand:lastHand?.key||null};saveChoice();return true;
   }
   function bindHand(h,r){
@@ -18,7 +31,16 @@ const coachJournal=(() => {
     if(h.key!==lastHand?.key){
       if(chosen?.hand && chosen.hand!==h.key &&
          (!lastHand || h.wind===0 && h.dealer===0 && h.honba===0 || h.players!==lastHand.players))chosen=null;
-      if(h.players===3 && chosen && !coachEvents.allowed(chosen.rule,3))chosen=null;
+      if(chosen&&!validRule(chosen.rule,h.players))chosen=null;
+      if(nextFormat){
+        const age=Date.now()-nextFormat.at;
+        if(age>=0&&age<300000){
+          if(chosen?.hand&&chosen.hand!==h.key)chosen=null;
+          if(h.players===3&&['east','south'].includes(nextFormat.format))chosen={rule:'sanma-'+nextFormat.format,hand:h.key,detected:true};
+        }
+        nextFormat=null;
+        try{sessionStorage.removeItem(formatKey);}catch{}
+      }
       lastHand=h;openingMarkers=null;needsVariant=false;
       if(chosen)chosen.hand=h.key;
       saveChoice();
@@ -51,7 +73,10 @@ const coachJournal=(() => {
     try{payload=JSON.parse(event.detail);}catch{return;}
     for(const row of payload.rows||[]){
       bindHand(row.hand,row.record);
-      if(row.record?.decision && chosen)row.record.decision.eventRule=chosen.rule;
+      if(row.record?.decision && chosen){
+        const format=formatOf(chosen.rule);
+        if(format)row.record.decision.matchLength=format;else row.record.decision.eventRule=chosen.rule;
+      }
       cursor=row.hand && row.record?{key:row.hand.key,step:row.record.step,seat:row.hand.seat,players:row.hand.players,session}:null;
       if(![3,4].includes(row.hand?.players) || !row.record?.move){round=null;steps.clear();continue;}
       if(row.hand.key!==round?.key){steps.clear();}
@@ -70,7 +95,7 @@ const coachJournal=(() => {
     if(events[0]?.move.type!=='start' || events.at(-1).step!==s.step || events.some((e,i)=>i && e.step!==events[i-1].step+1))return null;
     return {wind:round.wind,dealer:round.dealer,honba:round.honba,events};
   }
-  return {history,selectRule,selection:()=>chosen?.rule||'',players:()=>lastHand?.players,
+  return {history,selectRule,selection:()=>chosen?.rule||'',matchLength:()=>formatOf(chosen?.rule),players:()=>lastHand?.players,
     needsRule:()=>lastHand?.players===4 && (openingMarkers>=3||needsVariant) && !chosen,
     hint:()=>needsVariant?'牌桌启用了特殊配牌或换牌，请选择本场玩法。':'开局亮了至少三张指示牌，请选择本场玩法。',
     cursor:s=>s && cursor?.step===s.step && cursor.seat===s.seat && cursor.players===s.players?cursor:null};

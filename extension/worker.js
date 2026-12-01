@@ -44,6 +44,8 @@ function threats(s) {
         s.eventRule==='comeback'&&coachEvents.multiple(s.scores[seat])>=3 || s.eventRule==='fate'&&s.fateCounts?.[seat]>=3)));
 }
 function leading(s) {
+  const south=coachEvents.sanmaStyle(s);
+  if(south)return south==='protect';
   if(s.eventRule==='league'){
     const sorted=s.scores.slice().sort((a,b)=>b-a);
     if(s.scores[s.seat]>=sorted[1]&&s.scores[s.seat]-sorted[2]>=8000)return true;
@@ -241,6 +243,8 @@ function decisionReply(s,items,preferred,start,source){
   const rulePass=!preferred && s.kind==='kan' && s.selfKans?.length>0;
   let engine=source||(s.eventRule&&!coachEvents.ordinary(s.eventRule)?'活动规则 · '+coachEvents.names[s.eventRule]:s.players===3?'三麻规则':preferred?'本机 S42':rulePass?'本机规则':'训练模型 V1');
   if(eventTurns.custom(s))return eventTurns.reply(s,preferred?.eventPick||items[0],engine);
+  const south=coachEvents.sanmaStyle(s),southPlan=south?valuePlan(s,items):null;
+  if(south&&!source)engine=south==='value'?'三人南 · 追大牌':'三人南 · 守领先';
   let localDiscard=null;
   if(!preferred && canExtractNorth(s)){
     let extract=s.riichi && s.lastDraw==='4z';
@@ -249,6 +253,13 @@ function decisionReply(s,items,preferred,start,source){
       const north=afterNorth(s);
       extract=!!localDiscard && (localDiscard.discard==='4z' ||
         (!localDiscard.defense && north.distance===localDiscard.distance && north.outs>=localDiscard.outs));
+      if(extract&&south==='value'){
+        const norths=s.hand.filter(t=>t==='4z').length,ends=tileTypes.filter(t=>t[1]==='z'||t[0]==='1'||t[0]==='9');
+        const needed=ends.filter(t=>!s.hand.includes(t)),seen=knownCounts(s);
+        const onlyPair=norths===2&&!ends.some(t=>t!=='4z'&&s.hand.filter(x=>x===t).length>=2);
+        if(!s.groups.length&&needed.length<=2&&(norths===1||onlyPair)&&needed.every(t=>(seen[t]||0)<4)||
+          norths===2&&['pairs','triplets'].includes(southPlan?.line.id))extract=false;
+      }
     }
     if(extract)preferred={kita:true};
     else if(s.kind==='kita')preferred={skipKita:true};
@@ -269,15 +280,18 @@ function decisionReply(s,items,preferred,start,source){
     return {advice:preferred,guide,engine,calc:performance.now()-start};
   }
   if(s.kind==='kan')return {guide:tableGuide({...s,display:'kan'},null),engine};
-  const plan=valuePlan(s,items);
-  if(plan && s.players===3 && !preferred){
+  const plan=south?southPlan:valuePlan(s,items);
+  if((plan||south) && s.players===3 && !preferred){
     const base=s.kind==='call'?adviseCall(s):localDiscard||rankDiscards(s);
     const seed=items.find(c=>s.kind==='rank'?c.tile===base?.discard:base?.pass?c.type===0:
       c.type===base?.type&&c.used?.slice().sort().join()===base?.used?.slice().sort().join());
-    if(seed)preferred={pick:seed};
+    if(south){
+      const paid=southWaitChoice(s,items,seed),pick=plan?.pick||paid?.pick||seed;
+      if(pick)preferred={pick,reach:pick.type===1&&(paid?.pick===pick?paid.reach:!!pick.ready?.reach)};
+    }else if(seed)preferred={pick:seed};
   }
   const usePick=s.players===4 || !!preferred?.pick;
-  const decision=usePick?coachDecision(s,items,preferred,!source,plan):null;
+  const decision=usePick?coachDecision(s,items,preferred,!source&&!south,plan):null;
   if(!source && decision?.changed==='value' && s.players===4 && !s.eventRule)engine='本机打点策略';
   const advice=usePick?decision?.advice:(s.kind==='call'?adviseCall(s):localDiscard||rankDiscards(s));
   let guide=null;

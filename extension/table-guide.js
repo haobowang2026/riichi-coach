@@ -39,13 +39,14 @@ function opponentGuide(s){
   }
   return results;
 }
-function scoreLine(p) {
+function scoreLine(p,sanma=false) {
   const ron=pointRange(p.wins,'ron'),tsumo=pointRange(p.wins,'tsumo');
   const method=p.locked?'已立直':p.reach?'若立直':'当前';
   if(!ron && !tsumo)return '目前未见能靠常规役种和出的活张';
   const alt=p.alternative, otherRon=alt && pointRange(alt.wins,'ron');
   const comparison=alt && ron && otherRon!==ron ? '；'+(alt.reach?'若立直':'默听')+(otherRon?'荣和 '+otherRon:'不能普通荣和'):'';
-  return method+(ron?'荣和 '+ron:'自摸合计 '+tsumo)+comparison+'。按普通和牌估算，不计和张为赤五、里宝、本场、供托';
+  const points=[ron?'荣和 '+ron:'',tsumo&&(sanma||!ron)?(sanma?'自摸两家合计 ':'自摸合计 ')+tsumo:''].filter(Boolean).join('，');
+  return method+points+comparison+'。按普通和牌估算，不计和张为赤五、里宝、本场、供托';
 }
 function compareDefense(s,advice,decision,ready){
   if(s.players!==4 || s.kind!=='rank' || s.riichi || s.threats.length<2 || !advice?.discard || !ready?.ronOuts || !decision?.review)return null;
@@ -147,7 +148,7 @@ function handGuide(s,advice,decision){
     const legal=ready.wins.filter(w=>w.ron>0);
     if(!ready.furiten && legal.length && legal.length<live.length)main+=' · 普通荣和只可和'+legal.map(w=>guideTile(w.tile)).join('、');
     if(!ready.furiten && !legal.length && live.length)main+=' · 当前不能普通荣和';
-    if(s.players===4)high=scoreLine(ready);
+    if(s.players===4||coachEvents.sanmaStyle(s))high=scoreLine(ready,s.players===3);
     else high=primary?primary.name+' · '+primary.detail:'先确认役种与和牌条件';
     if(!lesson){
       if(ready.reach && !ready.locked)lesson='这次可选立直。'+(ready.alternative?.ronOuts?'若想保留弃和余地，也可默听。':'这组等待靠立直取得荣和役。');
@@ -216,5 +217,7 @@ function handGuide(s,advice,decision){
 }
 function tableGuide(s,advice,decision){
   if(!Number.isInteger(s.seat))return null;
-  return handGuide(s,advice,decision);
+  const guide=handGuide(s,advice,decision),style=coachEvents.sanmaStyle(s);
+  if(style)guide.eventLine=style==='protect'?'三人南 · 大幅领先，优先守住第一':'三人南 · 追大牌，比较满贯和跳满机会';
+  return guide;
 }
