@@ -164,18 +164,23 @@ function cloudBoard(s,items,menu,history){
     if(s[key]!==undefined)eventContext[key]=s[key];
   const chants=s.chants,calledRiver=chants && last?.type==='discard' && s.kind==='call'?
     coachEvents.chants({...history,events:history.events.slice(0,-1)},s.players)?.[last.seat]:null;
+  const eventMoves=custom?items.map(c=>[c.key,c.d,c.outs,c.score,
+    ...(c.ready?[c.ready.status,c.ready.tsumoOuts]:c.openUnclear?['open-unclear',0]:[])]):null;
+  const wildWaits=custom?items.filter(c=>c.ready).map(c=>{
+    const r=c.ready;return [c.key,r.ronOuts,r.low,r.high,r.mean,r.bigOuts];
+  }):[];
   return {players:s.players,seat:s.seat,seatWind:s.seatWind,roundWind:s.wind,handNo:(s.seat-s.seatWind+s.players)%s.players+1,
     honba:s.honba||0,sticks:s.sticks||0,remaining:s.wall,scores:s.scores,hand:s.hand,doraIndicators:s.indicators,
     rivers:s.rivers,melds:melds.map(r=>r.map(g=>({tiles:g.tiles,closed:!!g.closed}))),
     riichi:s.threats,passedAfterRiichi:s.passedRiichi||Array.from({length:s.players},()=>[]),furiten:!!s.furiten,offered:s.tile||null,drawn:s.lastDraw||null,
-    ...(s.eventRule?{eventRule:s.eventRule,eventContext}:{}),...(custom?{eventPhase:s.kind,eventMoves:items.map(c=>[c.key,c.d,c.outs,c.score])}:{}),...(chants?{chantRows:chants,
+    ...(s.eventRule?{eventRule:s.eventRule,eventContext}:{}),...(custom?{eventPhase:s.kind,eventMoves}:{}),...(chants?{chantRows:chants,
       chantCutHan:[1,2].map(n=>coachEvents.chantHan(coachEvents.advance(chants[s.seat],n))),
       ...(calledRiver?{chantAfterClaim:calledRiver}:{})}:{}),
     ...(s.players===3?{kitaCounts:s.kitaCounts}:{}),...(north?{afterKita:[north.distance,north.outs]}:{}),
     fromSeat:s.kind==='call' && last?.type==='discard'?last.seat:null,
     efficiency:items.filter(c=>c.type===1).map(c=>[c.tile,c.metrics.distance,c.metrics.outs,c.metrics.yakuOuts,
       tileCost(c.tile,s),opponents.filter(i=>safeFor(c.tile,s,i)),!!c.metrics.furiten]),
-    ...(custom?{calls:[],waits:[]}:decisionEvidence(s,items,menu)),choices:[...menu.keys()].sort()};
+    ...(custom?{calls:[],waits:wildWaits}:decisionEvidence(s,items,menu)),choices:[...menu.keys()].sort()};
 }
 function ownerOf(sender){return [sender.tab?.id,sender.frameId,sender.documentId||''].join('/');}
 const tileSetKey=tiles=>[...tiles].sort().join(',');

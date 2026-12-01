@@ -61,6 +61,11 @@ function danger(t,s,opponents) {
 function tileCost(t,s) {
   return coachEvents.visibleValue(t,s);
 }
+// The table flag describes the current wait. After our own draw/call and
+// a free discard, the new river and new waits determine discard furiten.
+function tableFuritenAfter(s,discard){
+  return !!s.furiten&&(!discard||!!s.riichi);
+}
 
 // Count a ready hand's winning tiles separately from structural improvements.
 // Situational yaku such as haitei are deliberately excluded from ordinary outs.
@@ -87,13 +92,14 @@ function evaluate(hand,groups,s,known,discard) {
     waits.push(t);
     if(left && !(coachEvents.spell(s,0,1)&&s.seatWind===0&&!open&&!s.riichi) && scoring.hule(shape,coreTile(t)+'+',param)?.hupai?.length) yakuOuts+=left;
   }
-  const furiten=distance===0 && waits.some(t=>ownRiver.includes(t));
+  const selfDiscard=distance===0 && waits.some(t=>ownRiver.includes(t));
+  const furiten=distance===0 && (selfDiscard||tableFuritenAfter(s,discard));
   const route=preservedYaku(hand,groups,s);
   let quality=distance;
   if(open && distance===0 && yakuOuts===0) quality+=1.5;
   if(open && distance>0 && !route) quality+=0.75;
   if(distance===0 && !outs) quality+=1;
-  return {distance,quality,outs,yakuOuts,furiten,route,open};
+  return {distance,quality,outs,yakuOuts,furiten,selfDiscard,route,open};
 }
 
 function rankDiscards(s,known=knownCounts(s)) {

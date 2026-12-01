@@ -71,6 +71,10 @@ const eventTurns=(()=>{
     const wild=s.eventRule==='wild',gap=s.gaps?.[s.seat];
     const valid=wild?tileTypes:tileTypes.filter(t=>t[1]!=='z'&&t[1]!==gap);
     const wf=wild?wildForms(hand,groups):null,dist=wild?wf.best:bloodDistance(hand,groups,gap);
+    if(wild&&dist===0){
+      const ready=wildReady(s,hand,groups,discard,known,wf.forms);
+      return {d:0,outs:ready.outs,high:0,ready,forms:wf.forms};
+    }
     let outs=0,high=0,low=Infinity,winName='';
     const unfilled=!wild&&hand.some(t=>t[1]===gap);
     const shape=wild?shapeFor(hand,groups):null;
@@ -87,20 +91,25 @@ const eventTurns=(()=>{
     }
     return {d:dist,outs,high,low:Number.isFinite(low)?low:0,winName};
   }
-  function wildcardWaits(s,hand,groups,out){
-    const known=knownCounts(s),q=wildForms(hand,groups),rows=[];
-    if(q.best!==0)return rows;
+  function wildReady(s,hand,groups,out,known,forms,declare=false){
     const shape=pointShape(hand,groups);shape._coachJoker=true;
-    const params=coachEvents.scoreParams({...s,groups},{baopai:s.indicators.map(coreTile),lizhi:Number(!!s.riichi)});
-    let river=new Set([...s.rivers[s.seat],...(out?[out]:[])].map(normal)),furiten=!!s.furiten;
-    for(const t of tileTypes){
+    const params=coachEvents.scoreParams({...s,groups},{baopai:s.indicators.map(coreTile),lizhi:Number(!!s.riichi||declare)});
+    const river=new Set(s.rivers[s.seat].map(normal)),hits=[],wins=[];
+    if(out)river.add(normal(out));
+    const held={};
+    for(const face of hand.concat(groups.flatMap(g=>g.tiles)).map(normal))held[face]=(held[face]||0)+1;
+    // If (draw, joker) completes the hand, adding either one alone is tenpai.
+    // The joker may be a virtual fifth copy. The physical draw may not.
+    for(const t of forms){
+      if(held[t]===4)continue;
+      const left=4-(known[t]||0);
       let winShape=false,ron=0,tsumo=0;
-      for(const j of q.forms){
+      for(const j of forms){
         const ns=shape._bingpai[j[1]],n=+j[0];ns[n]++;
         const js=shape._bingpai[t[1]],k=+t[0];js[k]++;const complete=xiangting(shape)<0;js[k]--;
         if(complete){
           winShape=true;
-          if((known[t]||0)<4){
+          if(left>0){
             const rv=scoring.hule(shape,coreTile(t)+'+',params),tv=scoring.hule(shape.clone().zimo(coreTile(t)),null,params);
             const p=coachEvents.payments(s,rv,tv);
             ron=Math.max(ron,p.ron);tsumo=Math.max(tsumo,p.tsumo);
@@ -108,11 +117,51 @@ const eventTurns=(()=>{
         }
         ns[n]--;
       }
-      if(winShape&&river.has(t))furiten=true;
-      if(winShape&&(known[t]||0)<4)rows.push({tile:t,ron,tsumo});
+      if(winShape&&river.has(t))hits.push(t);
+      if(winShape&&left>0)wins.push({tile:t,left,ron,tsumo});
     }
-    if(furiten)for(const r of rows)r.ron=0;
-    return rows;
+    // A free discard after our draw or call establishes a new wait. A pass
+    // preserves the current table flag, as does an already locked riichi hand.
+    const tableFuriten=tableFuritenAfter(s,out);
+    if(hits.length||tableFuriten)for(const w of wins)w.ron=0;
+    let outs=0,ronOuts=0,tsumoOuts=0,mass=0,bigOuts=0;
+    for(const w of wins){
+      outs+=w.left;
+      if(w.ron){ronOuts+=w.left;mass+=w.left*w.ron;}
+      if(w.tsumo)tsumoOuts+=w.left;
+      if(w.ron>=(s.seatWind===0?12000:8000))bigOuts+=w.left;
+    }
+    const points=wins.map(w=>w.ron).filter(Boolean);
+    const status=!outs?'dry':hits.length?'river':tableFuriten?'table':!ronOuts?'no-yaku':ronOuts<outs?'partial':'live';
+    return {wins,hits,status,outs,ronOuts,tsumoOuts,low:points.length?Math.min(...points):0,
+      high:points.length?Math.max(...points):0,mean:Math.round(mass/(ronOuts||1)),bigOuts};
+  }
+  function wildcardWaits(s,hand,groups,out){
+    const form=wildForms(hand,groups);
+    return form.best===0?wildReady(s,hand,groups,out,knownCounts(s),form.forms).wins:[];
+  }
+  function wildWaitText(r){
+    const tiles=xs=>xs.slice(0,4).map(guideTile).join('、')+(xs.length>4?'等':'');
+    if(r.status==='dry')return '听牌，和张已全部可见。';
+    if(r.status==='river'||r.status==='table'){
+      const why=r.status==='river'?'舍牌振听（'+tiles(r.hits)+'）':'当前振听';
+      return why+'，整组不能荣和。'+(r.tsumoOuts?'可自摸的牌还有'+r.tsumoOuts+'枚未见。':'现有活张自摸也无役。');
+    }
+    if(!r.ronOuts)return r.tsumoOuts?'普通荣和无役，只能自摸，有'+r.tsumoOuts+'枚未见。':'听牌但无役，现有活张普通荣和、自摸都和不了。';
+    return (r.status==='partial'?'只有':'可荣和')+tiles(r.wins.filter(w=>w.ron).map(w=>w.tile))+
+      (r.status==='partial'?'有役':'')+'，共'+r.ronOuts+'枚未见。';
+  }
+  function wildLineValue(r){
+    if(r.ronOuts)return 14+Math.min(24,r.ronOuts)+Math.min(5,r.mean/3000)+Math.min(20,r.tsumoOuts)*.15;
+    return r.tsumoOuts?-12+Math.min(30,r.tsumoOuts)*.45:-122;
+  }
+  function openRoute(hand,groups,s,known){
+    const route=preservedYaku(hand,groups,s);
+    if(route)return route;
+    const pair=hand.find(t=>priorityHonor(t,s)&&hand.filter(x=>x===t).length>=2);
+    if(pair)return guideTile(pair)+'作役牌';
+    const seq=sequenceRoute(hand,groups,s,known);
+    return seq&&seq.missing.length<=1?seq.name:'';
   }
   function row(action,title,note,d=0,outs=0,score=0,priority=0){return {key:action,event:true,title,note,d,outs,score,priority};}
   function order(rows){return rows.sort((a,b)=>b.priority-a.priority||a.d-b.d||b.outs-a.outs||b.score-a.score||a.key.localeCompare(b.key));}
@@ -168,45 +217,81 @@ const eventTurns=(()=>{
     const blood=s.eventRule==='blood',g=s.gaps?.[s.seat],known=knownCounts(s);
     if(blood && !s.gaps?.[s.seat] || !blood&&!s.wild)return [];
     const rows=[];
-    const ranks=(hand,groups,blocked=[])=>{
+    const ranks=(hand,groups,blocked=[],allowReach=false)=>{
       const must=blood&&hand.some(t=>t[1]===g);
       const forbidden=new Set(blocked.map(normal));
-      return order([...new Set(hand)].filter(t=>!forbidden.has(normal(t))&&(!must||t[1]===g)).map(t=>{
+      const choices=[];
+      for(const t of new Set(hand)){
+        if(forbidden.has(normal(t))||must&&t[1]!==g)continue;
+        if(!blood&&s.riichi&&s.lastDraw&&t!==s.lastDraw)continue;
         const keep=without(hand,[t]),m=metrics(s,keep,groups,t,known,true);
         const risk=blood?0:danger(t,s,threats(s));
-        const info=guideProgress(m.d)+'，'+m.outs+'枚未见进张。'+(m.high?
-          m.winName+'等普通荣和 '+m.low+'～'+m.high+' 点，自摸每位在场对手另加1000点。':'');
-        return row('discard '+t,'建议打 '+guideTile(t),info,m.d,m.outs,m.high,-m.d*100+m.outs*.4-risk*(m.d>=2?35:4)+retention(keep,s)*.03);
-      }));
+        const rest=-risk*(m.d>=2?35:4)+retention(keep,s)*.03;
+        const route=!blood&&m.d>0&&groups.some(g=>!g.closed)?openRoute(keep,groups,s,known):'';
+        const unclear=!blood&&m.d>0&&groups.some(g=>!g.closed)&&!route;
+        const info=m.ready?wildWaitText(m.ready):guideProgress(m.d)+'，'+m.outs+'枚未见进张。'+(m.high?
+          m.winName+'等普通荣和 '+m.low+'～'+m.high+' 点，自摸每位在场对手另加1000点。':route?'可走'+route+'。':unclear?'副露后还缺明确的役。':'');
+        const value=m.ready?wildLineValue(m.ready):-m.d*100+m.outs*.4-(unclear?12:0);
+        const cut=row('discard '+t,'建议打 '+guideTile(t),info,m.d,m.outs,m.ready?.high||m.high,rest+value);
+        if(m.ready)cut.ready=m.ready;
+        if(unclear)cut.openUnclear=true;
+        choices.push(cut);
+        if(allowReach&&m.ready&&!s.riichi&&groups.every(g=>g.closed)&&s.scores[s.seat]>=coachEvents.cost(s)&&
+          (!s.reachTiles?.length||s.reachTiles.includes(t))){
+          const reach=wildReady(s,keep,groups,t,known,m.forms,true);
+          const lock=reach.status==='river'||reach.status==='table'||s.threats.length||s.wall<=12?-3:.2;
+          choices.push({...cut,key:'riichi '+t,title:'建议立直 · 打 '+guideTile(t),ready:reach,note:wildWaitText(reach),
+            score:reach.high,priority:rest+wildLineValue(reach)+lock});
+        }
+      }
+      return order(choices);
     };
     if(s.kind==='rank'){
-      rows.push(...ranks(s.hand,s.groups,s.blocked||[]));
-      if(!blood&&s.allowReach)for(const r of rows.slice()){
-        const t=r.key.split(' ')[1];
-        if(r.d===0&&(!s.reachTiles?.length||s.reachTiles.includes(t)))rows.push({...r,key:'riichi '+t,title:'建议立直 · 打 '+guideTile(t),priority:r.priority+(s.threats.length?-.5:.2)});
-      }
+      rows.push(...ranks(s.hand,s.groups,s.blocked||[],!blood&&s.allowReach));
     }else if(s.kind==='call'){
-      const pass=metrics(s,s.hand,s.groups,null,known,true);
-      rows.push(row('pass','建议跳过','保留当前手牌。',pass.d,pass.outs,pass.high,-pass.d*100+pass.outs*.4+.4));
+      const pass=metrics(s,s.hand,s.groups,null,known,true),closed=s.groups.every(g=>g.closed);
+      const skip=row('pass','建议跳过',pass.ready?wildWaitText(pass.ready):'保留当前手牌。',pass.d,pass.outs,
+        pass.ready?.high||pass.high,(pass.ready?wildLineValue(pass.ready):-pass.d*100+pass.outs*.4)+.4);
+      if(pass.ready)skip.ready=pass.ready;
+      rows.push(skip);
       for(const op of s.calls||[])if((!blood||op.type!==2)&&(!blood||s.tile[1]!==g)){
         for(const used of usableCombinations(op,s)){
           const hand=without(s.hand,used);if(!hand)continue;
           const groups=[...s.groups,{tiles:[...used,s.tile],closed:false}];
-          if(op.type===5){const m=metrics(s,hand,groups,null,known);rows.push(row('daiminkan '+used.join(' '),'建议明杠 '+guideTile(s.tile),blood?'明杠向供牌家收2000点，补摸后再选弃牌。':'先补摸，再按百搭牌重新判断。',m.d,m.outs,0,-m.d*100+m.outs*.4));}
+          if(op.type===5){
+            const m=metrics(s,hand,groups,null,known),unclear=!blood&&closed&&!openRoute(hand,groups,s,known)&&!m.ready?.ronOuts&&!m.ready?.tsumoOuts;
+            const kan=row('daiminkan '+used.join(' '),'建议明杠 '+guideTile(s.tile),blood?'明杠向供牌家收2000点，补摸后再选弃牌。':'先补摸，再按百搭牌重新判断。',
+              m.d,m.outs,0,(m.ready?wildLineValue(m.ready):-m.d*100+m.outs*.4)-(unclear?105:0));
+            if(unclear)kan.openUnclear=true;
+            rows.push(kan);
+          }
           else{
             const r=ranks(hand,groups,blood?[]:kuikae(s.tile,used,op.type))[0];
             if(r){
               const follow=r.key.split(' ')[1];
               rows.push({...r,key:(op.type===2?'chi ':'pon ')+used.join(' ')+' then '+follow,
                 ...(s.eventRule==='wild'?{meld:{type:op.type,used,hand,groups,follow}}:{}),
+                priority:r.priority-(closed&&r.openUnclear?105:0),
                 title:'建议'+(op.type===2?'吃 ':'碰 ')+guideTile(s.tile),note:'用'+used.map(guideTile).join('、')+'，随后'+r.title.replace('建议','')+'。'+r.note});
             }
           }
         }
       }
+      if(!blood&&closed&&rows.length>1&&rows.slice(1).every(r=>r.openUnclear||r.ready&&!r.ready.ronOuts&&!r.ready.tsumoOuts)){
+        skip.note='保留门清和立直机会。'+(rows.slice(1).every(r=>r.ready?.status==='no-yaku')?'吃碰后听牌也无役。':'鸣牌后暂时没有明确的和牌路线。')+(pass.ready?wildWaitText(pass.ready):'');
+      }
+      if(!blood&&closed&&s.wall>16&&!threats(s).length){
+        // Keep pass when opening neither advances the hand nor gives it a
+        // credible yaku, or when every live winning tile would pay zero.
+        return order(rows.filter(r=>r===skip||!(
+          r.openUnclear&&r.d>=pass.d || r.ready&&!r.ready.ronOuts&&!r.ready.tsumoOuts&&pass.d<=1
+        )));
+      }
     }else{
       const base=ranks(s.hand,s.groups,s.blocked||[])[0];
-      rows.push(row('pass','建议跳过杠','保留当前牌形。',base?.d||0,base?.outs||0,base?.score||0,base?.priority||0));
+      const pass=row('pass','建议跳过杠','保留当前牌形。'+(base?.ready?wildWaitText(base.ready):''),base?.d||0,base?.outs||0,base?.score||0,base?.priority||0);
+      if(base?.ready)pass.ready=base.ready;
+      rows.push(pass);
     }
     if(s.kind!=='call')for(const offer of s.selfKans||[])for(const t of new Set(offer.combinations.flatMap(a=>a.split('|')).filter(t=>tileTypes.includes(normal(t))).map(normal))){
       const used=s.hand.filter(x=>normal(x)===t);
@@ -216,7 +301,8 @@ const eventTurns=(()=>{
       else{const p=groups.find(g=>g.tiles.length===3&&g.tiles.every(v=>normal(v)===t));if(!p)continue;p.tiles.push(used[0]);}
       const m=metrics(s,without(s.hand,used),groups,null,known);
       rows.push(row((offer.type===4?'ankan ':'kakan ')+t,(offer.type===4?'建议暗杠 ':'建议加杠 ')+guideTile(t),
-        blood?'按杠种收点。流局未听时要退还杠收。':'百搭不参与杠，补摸后重新分析。',m.d,m.outs,0,-100*m.d+.4*m.outs+(blood&&s.wall>12?2:0)));
+        blood?'按杠种收点。流局未听时要退还杠收。':'百搭不参与杠，补摸后重新分析。',m.d,m.outs,0,
+        (m.ready?wildLineValue(m.ready):-100*m.d+.4*m.outs)+(blood&&s.wall>12?2:0)));
     }
     return order(rows);
   }
@@ -263,10 +349,9 @@ const eventTurns=(()=>{
   function reply(s,r,engine){
     if(!r)return {note:'等待牌桌同步活动所需的信息',engine};
     let high='';
-    if(s.eventRule==='wild'&&s.kind==='rank'&&r.d===0){
-      const discard=r.key.split(' ')[1],hand=without(s.hand,[discard]);
-      if(hand){const waits=wildcardWaits({...s,riichi:s.riichi||r.key.startsWith('riichi ')},hand,s.groups,discard);
-        if(waits.length)high='百搭按各和张分别取高。普通荣和 '+(pointRange(waits,'ron')||'无活张')+'，自摸实收 '+(pointRange(waits,'tsumo')||'无活张')+'。';}
+    if(r.ready){
+      const ron=pointRange(r.ready.wins,'ron'),tsumo=pointRange(r.ready.wins,'tsumo');
+      high=[ron?'普通荣和 '+ron:'',tsumo?'自摸实收 '+tsumo:''].filter(Boolean).join('，');
     }
     return {engine,advice:{eventAction:r.key,title:r.title,note:r.note},guide:{situation:'持点 '+s.scores[s.seat]+' · 余牌 '+s.wall,
       lesson:r.note,main:r.title,high,eventLine:coachEvents.situation(s),opponents:opponentGuide(s)}};

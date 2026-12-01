@@ -78,7 +78,12 @@ function cleanBoard(x){
   if(phase){
     board.eventPhase=phase;board.eventMoves=list(x.eventMoves,200,r=>{
       if(!board.choices.includes(r[0]))invalid();
-      return [r[0],integer(r[1],-1,13),integer(r[2],0,136),integer(r[3],0,1000000)];
+      const move=[r[0],integer(r[1],-1,13),integer(r[2],0,136),integer(r[3],0,1000000)];
+      if(r.length>4){
+        if(event!=='wild'||r.length!==6||!['river','table','dry','no-yaku','partial','live','open-unclear'].includes(r[4]))invalid();
+        move.push(r[4],integer(r[5],0,move[2]));
+      }
+      return move;
     });
     if(new Set(board.eventMoves.map(r=>r[0])).size!==board.choices.length)invalid();
   }
@@ -380,6 +385,7 @@ function instructionsFor(packet){
   if(packet.earlierConditionalMove)parts.push('earlierConditionalMove was considered before this actual turn. Reassess all legal actions against the CURRENT public discards, waits, risk and scores.');
   if(eventRules.instructions[packet.eventRule])parts.push(eventRules.instructions[packet.eventRule]);
   if(packet.eventMoves)parts.push('Event moves are locally verified options [ID, shape distance, unseen advancing copies when measured, conditional win points when measured]. Zero for an unmeasured figure is not evidence of zero chances. Choose only a listed ID.');
+  if(packet.eventRule==='wild'&&packet.eventMoves?.some(r=>r.length===6))parts.push('Wild moves may append wait status and live tsumo copies. river/table = furiten: no ron on ANY wait. no-yaku = no ordinary ron; partial = only some waits have yaku; dry = no unseen waits; open-unclear = no established open yaku route. Compare live ron copies in waits with tsumo copies and payouts, not raw shape outs. Prefer a live yaku wait or keep riichi available before opening. Retain a valuable wide tsumo or defensive line when justified.');
   if(packet.eventRule==='eclipse')parts.push('Dora Eclipse: 3 initial indicators, cap 5. Each ordinary successor dora +2, each tile identical to an indicator -1, red +1. Stack across indicators. doraLost is signed net value. Ura unknown (may help or hurt). Ordinary wins need yaku, at least 1 effective han; natural yakuman unaffected. Ron estimates already include visible modifiers.');
   if(packet.eventRule==='fever')parts.push('Dora Fever: three initial dora indicators, maximum five. Count each successor once per marker, red separately. Dora needs a yaku. Compare larger payouts for all players; unknown ura excluded from estimates.');
   if(packet.eventRule==='chant')parts.push('Chanting: each seat row is [last cut (0 none,1 held,2 drawn), run, longest held, longest drawn] in its remaining river. Each category adds 1/2/3/5/12 han at held 3/6/9/12/18 or drawn 3/5/7/9/12. A claimed discard leaves that river. bonusAfterHandOrDrawCut gives our two projected totals. Discarding the drawn face uses the drawn copy unless marked held. Same shape and safety, different bonus. Ron estimates include that choice. Balance bonus against speed, yaku and opponents.');

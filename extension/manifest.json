@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "雀魂手牌提示",
   "description": "按自己的手牌和桌上公开信息，在本机比较进张、役种打点和攻守取舍。",
-  "version": "1.9.6",
+  "version": "1.9.7",
   "options_page": "plan.html",
   "permissions": [
     "downloads",

@@ -80,4 +80,4 @@ for(const code of [10101,20202,30303,40404,50505]){
 }
 console.log('Verified all 18 special tables, three ordinary event formats, legal public cloud menus, event payouts and special action prompts.');
 }
-module.exports={state,samples,menu,hand:h};
+module.exports={state,samples,menu,hand:h,api:a};

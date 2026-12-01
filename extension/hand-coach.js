@@ -36,7 +36,7 @@ function readyValue(hand,groups,s,known,discard,origin,concealed=false) {
   const river=new Set((s.rivers[s.seat]||[]).map(normal));
   if(discard&&!concealed)river.add(normal(discard));
   const selfDiscard=waits.some(w=>river.has(w.tile));
-  const furiten=selfDiscard||!!s.furiten;
+  const furiten=selfDiscard||tableFuritenAfter(s,discard);
   const closed=groups.every(g=>g.closed);
   const canReach=closed && s.allowReach && discard && s.scores[s.seat]>=coachEvents.cost(s) && (!s.reachTiles?.length || s.reachTiles.includes(discard));
   const shape=pointShape(hand,groups);
@@ -207,7 +207,7 @@ function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=v
   }
   if(!changed && s.kind==='call' && baseline.type!==0){
     const pass=items.find(c=>c.type===0), m=baseline.metrics;
-    const dead=m.distance===0 && (!m.yakuOuts || m.furiten || s.furiten);
+    const dead=m.distance===0 && (!m.yakuOuts || m.furiten);
     const guard=enemies.length && (pos.protect || pass.metrics.distance>=2) && (baseline.type===5 || risk(baseline)>0);
     if(guard || (dead && pass.metrics.distance<=1)){
       pick=pass; changed=guard?'defend':'call';
@@ -300,7 +300,7 @@ function coachDecision(s,items,preferred=null,allowValueChange=!preferred,plan=v
     const v=readyValue(afterMove(pick),pick.groups,s,known,pick.tile,null,true);
     const p=v.plans.find(p=>p.reach===!!advice.reach)||v;
     pick={...pick,ready:{...v,...p,alternative:v.plans.find(k=>k.reach!==p.reach)}};
-    advice.furiten=v.furiten;advice.yakuOuts=p.ronOuts;
+    advice.furiten=v.furiten;advice.selfDiscard=v.selfDiscard;advice.yakuOuts=p.ronOuts;
   }
   const review=s.kind==='rank'?{
     recommended:pick.tile,enemies:enemies.length,lowest:Math.min(...items.map(c=>c.metrics.distance)),

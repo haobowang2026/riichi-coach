@@ -340,7 +340,7 @@
       }
       const details=[a.distance===0?'听牌':a.distance+' 向听','有效进张 '+a.outs+' 张未见'];
       if(a.distance===0 && a.open)details.push('有役进张 '+a.yakuOuts+' 张');
-      if(a.furiten)details.push('舍牌振听');
+      if(a.furiten)details.push(a.selfDiscard?'舍牌振听':'当前振听');
       if(extras)details.push(extras);
       if(source)details.push(source);
       const cues=badge?[badge]:[];
