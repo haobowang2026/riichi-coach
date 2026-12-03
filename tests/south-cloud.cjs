@@ -29,6 +29,9 @@ const closed=state(undefined,{...s,kind:'rank',hand:tiles('5s 4s 6s 4p 1s 5s 2p 
 const valid=board(closed).b;
 const proof={denominator:8372,rows:[['discard 1s',0,134,213000],['discard 2p',18,138,315000]]};
 const paid=modelInput(cleanBoard({...valid,southLookahead:proof}));
+assert.equal(paid.southRankedReds,undefined);
+assert.equal(modelInput(cleanBoard({...valid,southLookahead:{...proof,rankedRedFives:true}})).southRankedReds,true);
+assert.throws(()=>cleanBoard({...valid,southLookahead:{...proof,rankedRedFives:'unknown'}}),{code:'invalid_board'});
 assert.deepEqual(paid.southTwoDraw.map(([id,...v])=>[paid.choices[id],...v]),[
   ['discard 1s',0,160,1590],['discard 2p',22,165,2283]]);
 for(const bad of [{...proof,denominator:8371},{...proof,rows:[proof.rows[0],proof.rows[0]]},

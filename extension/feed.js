@@ -684,7 +684,7 @@
       if(method==='.lq.NotifyMatchGameStart'){
         try{mode=first(fields(first(outer,2)),4);}catch{return;}
       }
-      const format=[18,20,22,24,26,32].includes(mode)?'south':[17,19,21,23,25,31].includes(mode)?'east':'';
+      const format=[18,20,22,24,26].includes(mode)?'ranked-south':mode===32?'south':[17,19,21,23,25,31].includes(mode)?'east':'';
       document.dispatchEvent(new CustomEvent('local-riichi-match-format-v1',{detail:format}));return;
     }
     if(method==='.lq.NotifyGameEndResult' && socket===activeSocket){

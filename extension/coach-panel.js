@@ -97,7 +97,7 @@ function buildCoachPanel(box,root,tileName,compareDraws) {
         <div class="block high-block"><h4 class="high-title">大牌机会</h4><p class="high"></p></div>
         <div class="block south-paths" hidden><h4>第一摸听牌，第二摸自摸</h4>
           <table aria-label="三人南两摸打点比较"><thead><tr><th>弃牌</th><th>满贯及以上</th><th>全部自摸</th></tr></thead><tbody></tbody></table>
-          <p class="draw-note">按未见牌等可能抽取，假设途中无人鸣牌或和牌。可立直时按立直估算，未来赤五按普通五计，里宝未计。</p></div></div>
+          <p class="draw-note"></p></div></div>
       <div class="page" role="tabpanel" id="pane-table" aria-labelledby="tab-table" hidden>
         <div class="block"><h4>我的顺位</h4><p class="situation"></p></div><div class="block"><h4>对手动向</h4><div class="foes"></div></div></div>
       <div class="page" role="tabpanel" id="pane-draws" aria-labelledby="tab-draws" hidden>
@@ -292,6 +292,8 @@ function buildCoachPanel(box,root,tileName,compareDraws) {
     const south=data.southLookahead,paths=q('.south-paths');
     paths.hidden=!south?.rows?.length;
     if(!paths.hidden){
+      paths.querySelector('.draw-note').textContent='按未见牌等可能抽取，假设途中无人鸣牌或和牌。'+
+        (south.rankedRedFives?'已按剩余张数分别计算赤五筒和赤五条。':'未来的五筒和五条按普通五估算。')+'可立直时计入立直，里宝未计。';
       const percent=n=>(100*n/south.denominator).toFixed(2)+'%';
       paths.querySelector('tbody').replaceChildren(...south.rows.map(r=>{
         const tr=document.createElement('tr'),chosen=r.tile===south.selected;tr.dataset.chosen=String(chosen);

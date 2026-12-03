@@ -71,7 +71,7 @@ assert.notEqual(rare.action,'kita');assert.notEqual(rare.action,'discard 4z');
 assert.notEqual(evaluate({...kokushi,visible:['6z','6z','6z','6z']}).plan?.line.id,'orphans');
 
 // The chosen format follows the match through a tab reload, not into the
-// next unclassified game. The notice stores only the two format labels.
+// next unclassified game. Legacy South labels do not identify the red setup.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),saved=new Map();
 function journal(){
   const document=new EventTarget(),sessionStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)};
@@ -80,15 +80,23 @@ function journal(){
   for(const f of ['event-rules.js','archive-bridge.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../extension',f),'utf8'),ctx);
   function send(name,detail){const e=new Event(name);e.detail=detail;document.dispatchEvent(e);}
   return {format:()=>vm.runInContext('coachJournal.matchLength()',ctx),
+    rankedReds:()=>vm.runInContext('coachJournal.rankedRedFives()',ctx),
+    manualSouth:()=>vm.runInContext("coachJournal.selectRule('sanma-south')",ctx),
     notice:label=>send('local-riichi-match-format-v1',label),
     record:payload=>send('local-riichi-postgame-v1',JSON.stringify(payload))};
 }
 const handStart=(key,wind,dealer,players=3)=>({rows:[{hand:{key,wind,dealer,honba:0,players,seat:0},
   record:{step:0,move:{type:'start'},markers:['1p']}}]});
 let j=journal();j.notice('south');j.record(handStart('hands-1',0,0));assert.equal(j.format(),'south');
+assert.equal(j.rankedReds(),false);
 j.record(handStart('hands-2',0,1));j=journal();j.record(handStart('hands-2',0,1));assert.equal(j.format(),'south');
 j.record({settlement:{handKey:'hands-2'}});assert.equal(j.format(),null);
 j.record(handStart('friend-midmatch',1,2));assert.equal(j.format(),null);
 j.notice('east');j.record(handStart('east-1',0,0));assert.equal(j.format(),'east');
 j.record(handStart('four-1',0,0,4));assert.equal(j.format(),null);
+j.notice('ranked-south');j.record(handStart('ranked-1',0,0));assert.equal(j.rankedReds(),true);
+j=journal();j.record(handStart('ranked-1',0,0));j.manualSouth();assert.equal(j.rankedReds(),true);
+j.notice('south');j.record(handStart('other-south',0,0));assert.equal(j.rankedReds(),false);
+j.notice('');j.record(handStart('friend-1',0,0));j.manualSouth();
+assert.equal(j.format(),'south');assert.equal(j.rankedReds(),false);
 console.log('Verified South attack, a real shanten tradeoff, large-lead protection, East isolation, pending branches, sanma payments, nuki, furiten and legal choices.');

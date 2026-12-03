@@ -230,11 +230,12 @@ function southWaitChoice(s,items,seed){
   return best;
 }
 const southLookaheads=new WeakMap();
-// Count ordered pairs of ordinary own draws. After the first draw we choose
-// one discard, before seeing the second. Existing red fives keep their value.
+// Count ordered own draws without replacement. Only a known ranked deck
+// supplies the physical red/ordinary split for future fives.
 function southValueLookahead(s,items,seedTile,{budgetMs=20}={}){
   if(coachEvents.sanmaStyle(s)!=='value'||s.kind!=='rank'||s.riichi||s.wall<12||threats(s).length||budgetMs<=0)return null;
-  const cached=southLookaheads.get(items),prior=cached?.s===s&&cached.seed===seedTile?cached:null;
+  const redRule=s.rankedRedFives===true&&(!s.eventRule||s.eventRule==='standard')&&(!s.tableMode||s.tableMode==='standard');
+  const cached=southLookaheads.get(items),prior=cached?.s===s&&cached.seed===seedTile&&cached.redRule===redRule?cached:null;
   if(prior&&(prior.complete||prior.budget>=budgetMs))return prior.result;
   const seed=items.find(c=>c.type===1&&c.tile===seedTile);
   if(seed?.metrics.distance!==1||!seed.metrics.outs)return null;
@@ -251,6 +252,20 @@ function southValueLookahead(s,items,seedTile,{budgetMs=20}={}){
   if(!rivals.length)return null;
   const deadline=performance.now()+Math.min(120,budgetMs),known=knownCounts(s);
   const faces=tileTypes.filter(t=>!/^[2-8]m$/.test(t));
+  const seenRed={p:0,s:0};
+  if(redRule)for(const tile of [...s.hand,...s.visible,...s.indicators,...(s.starPool||[])]){
+    if(tile==='0p'||tile==='0s')seenRed[tile[1]]++;
+  }
+  const rankedRedFives=redRule&&['p','s'].every(suit=>seenRed[suit]<=1&&(known['5'+suit]||0)-seenRed[suit]<=3);
+  const variants=new Map(faces.map(t=>{
+    const left=4-(known[t]||0);
+    if(rankedRedFives&&(t==='5p'||t==='5s')){
+      const red=1-seenRed[t[1]];
+      return [t,[{tile:t,face:t,left:left-red},{tile:'0'+t[1],face:t,left:red}]];
+    }
+    return [t,[{tile:t,face:t,left}]];
+  }));
+  const draws=[...variants.values()].flat().filter(draw=>draw.left>0);
   const unseen=faces.reduce((n,t)=>n+4-(known[t]||0),0);
   if(unseen<2)return null;
   const riichi=s.groups.every(g=>g.closed)&&s.scores[s.seat]>=1000&&s.wall-s.players>=4;
@@ -271,14 +286,15 @@ function southValueLookahead(s,items,seedTile,{budgetMs=20}={}){
       if(ns[n]+(fixed[t]||0)>=4)continue;
       ns[n]++;const complete=xiangting(shape,suitBlocks)<0;ns[n]--;
       if(!complete)continue;
-      const left=4-(known[t]||0);
-      let points=0,big=false,ron=false;
-      if(left){
-        const tile=coreTile(t),win=scoring.hule(scored.clone().zimo(tile),null,params);
-        points=coachEvents.payments(s,null,win).tsumo;big=(win?.defen||0)>=limit;
-        ron=riichi||!!scoring.hule(scored,tile+'+',params)?.defen;
+      for(const draw of variants.get(t)){
+        let points=0,big=false,ron=false;
+        if(draw.left){
+          const tile=coreTile(draw.tile),win=scoring.hule(scored.clone().zimo(tile),null,params);
+          points=coachEvents.payments(s,null,win).tsumo;big=(win?.defen||0)>=limit;
+          ron=riichi||!!scoring.hule(scored,tile+'+',params)?.defen;
+        }
+        result.push({...draw,points,big,ron});
       }
-      result.push({t,left,points,big,ron});
     }
     waitsByHand.set(key,result);return result;
   }
@@ -286,21 +302,20 @@ function southValueLookahead(s,items,seedTile,{budgetMs=20}={}){
     const shape=shapeFor(c.hand,c.groups),cuts=[...new Set(c.hand)].sort((a,b)=>tileCost(a,s)-tileCost(b,s)||a.localeCompare(b));
     const distinct=cuts.filter((t,i)=>cuts.findIndex(x=>normal(x)===normal(t))===i);
     const row={tile:c.tile,bigPaths:0,winPaths:0,pointMass:0,ronPaths:0};
-    for(const draw of faces){
+    for(const draw of draws){
       if(performance.now()>=deadline)return null;
-      const left=4-(known[draw]||0);if(!left)continue;
-      const ns=shape._bingpai[draw[1]],n=+draw[0];ns[n]++;
+      const left=draw.left,ns=shape._bingpai[draw.face[1]],n=+draw.face[0];ns[n]++;
       if(xiangting(shape,suitBlocks)===0){
         let best=null;
         for(const cut of distinct){
           if(performance.now()>=deadline)return null;
           const t=normal(cut),cc=shape._bingpai[t[1]],k=+t[0];cc[k]--;
           if(xiangting(shape,suitBlocks)===0){
-            const hand=c.hand.slice();hand.splice(hand.indexOf(cut),1);hand.push(draw);
-            const wins=waits(hand,shape),furiten=wins.some(w=>river.has(w.t)||w.t===normal(c.tile)||w.t===t);
+            const hand=c.hand.slice();hand.splice(hand.indexOf(cut),1);hand.push(draw.tile);
+            const wins=waits(hand,shape),furiten=wins.some(w=>river.has(w.face)||w.face===normal(c.tile)||w.face===t);
             let big=0,win=0,mass=0,ron=0;
             for(const w of wins){
-              const copies=w.left-Number(w.t===draw);
+              const copies=w.left-Number(w.tile===draw.tile);
               if(w.big)big+=copies;
               if(w.points){win+=copies;mass+=copies*w.points;}
               if(!furiten&&w.ron)ron+=copies;
@@ -325,10 +340,10 @@ function southValueLookahead(s,items,seedTile,{budgetMs=20}={}){
     const improved=rows.slice(1).filter(r=>r.bigPaths>base.bigPaths&&r.winPaths>=base.winPaths&&
       r.pointMass>=base.pointMass&&r.ronPaths>=base.ronPaths)
       .sort((a,b)=>b.bigPaths-a.bigPaths||b.pointMass-a.pointMass||b.winPaths-a.winPaths);
-    result={seed:seedTile,pick:improved[0]?.tile||seedTile,rows,denominator:unseen*(unseen-1),riichi};
+    result={seed:seedTile,pick:improved[0]?.tile||seedTile,rows,denominator:unseen*(unseen-1),riichi,rankedRedFives};
   }
   const retained=prior?.result&&prior.result.rows.length>(result?.rows.length||0)?prior.result:result;
-  southLookaheads.set(items,{s,seed:seedTile,budget:budgetMs,complete:rows.length===candidates.length,result:retained});
+  southLookaheads.set(items,{s,seed:seedTile,redRule,budget:budgetMs,complete:rows.length===candidates.length,result:retained});
   return retained;
 }
 function southRoutes(s,items){

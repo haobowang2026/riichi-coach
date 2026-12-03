@@ -17,13 +17,15 @@ const coachJournal=(() => {
     nextFormat=JSON.parse(sessionStorage.getItem(formatKey));
   }catch{}
   document.addEventListener('local-riichi-match-format-v1',e=>{
-    if(!['','east','south'].includes(e.detail))return;
-    nextFormat={format:e.detail,at:Date.now()};
+    if(!['','east','south','ranked-south'].includes(e.detail))return;
+    const rankedRedFives=e.detail==='ranked-south';
+    nextFormat={format:rankedRedFives?'south':e.detail,rankedRedFives,at:Date.now()};
     try{sessionStorage.setItem(formatKey,JSON.stringify(nextFormat));}catch{}
   });
   function saveChoice(){try{if(chosen)sessionStorage.setItem(ruleKey,JSON.stringify(chosen));else sessionStorage.removeItem(ruleKey);}catch{}}
   function selectRule(rule){
     if(!validRule(rule,lastHand?.players))return false;
+    if(chosen?.rule===rule)return true;
     chosen={rule,hand:lastHand?.key||null};saveChoice();return true;
   }
   function bindHand(h,r){
@@ -36,7 +38,8 @@ const coachJournal=(() => {
         const age=Date.now()-nextFormat.at;
         if(age>=0&&age<300000){
           if(chosen?.hand&&chosen.hand!==h.key)chosen=null;
-          if(h.players===3&&['east','south'].includes(nextFormat.format))chosen={rule:'sanma-'+nextFormat.format,hand:h.key,detected:true};
+          if(h.players===3&&['east','south'].includes(nextFormat.format))chosen={rule:'sanma-'+nextFormat.format,hand:h.key,detected:true,
+            rankedRedFives:nextFormat.format==='south'&&nextFormat.rankedRedFives===true};
         }
         nextFormat=null;
         try{sessionStorage.removeItem(formatKey);}catch{}
@@ -75,7 +78,10 @@ const coachJournal=(() => {
       bindHand(row.hand,row.record);
       if(row.record?.decision && chosen){
         const format=formatOf(chosen.rule);
-        if(format)row.record.decision.matchLength=format;else row.record.decision.eventRule=chosen.rule;
+        if(format){
+          row.record.decision.matchLength=format;
+          if(format==='south'&&chosen.rankedRedFives===true)row.record.decision.rankedRedFives=true;
+        }else row.record.decision.eventRule=chosen.rule;
       }
       cursor=row.hand && row.record?{key:row.hand.key,step:row.record.step,seat:row.hand.seat,players:row.hand.players,session}:null;
       if(![3,4].includes(row.hand?.players) || !row.record?.move){round=null;steps.clear();continue;}
@@ -96,6 +102,7 @@ const coachJournal=(() => {
     return {wind:round.wind,dealer:round.dealer,honba:round.honba,events};
   }
   return {history,selectRule,selection:()=>chosen?.rule||'',matchLength:()=>formatOf(chosen?.rule),players:()=>lastHand?.players,
+    rankedRedFives:()=>chosen?.rule==='sanma-south'&&chosen.detected===true&&chosen.rankedRedFives===true,
     needsRule:()=>lastHand?.players===4 && (openingMarkers>=3||needsVariant) && !chosen,
     hint:()=>needsVariant?'牌桌启用了特殊配牌或换牌，请选择本场玩法。':'开局亮了至少三张指示牌，请选择本场玩法。',
     cursor:s=>s && cursor?.step===s.step && cursor.seat===s.seat && cursor.players===s.players?cursor:null};

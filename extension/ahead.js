@@ -8,7 +8,7 @@ function aheadCycle(s,hand){
   return JSON.stringify([s.aheadRound,s.roundNumber,s.seat,s.rivers[s.seat].length,[...hand].sort()]);
 }
 function aheadSituation(s){
-  return JSON.stringify([s.players,s.matchLength,s.wind,s.seatWind,s.scores,s.honba,s.sticks,s.indicators,s.riichi,!!s.furiten,
+  return JSON.stringify([s.players,s.matchLength,!!s.rankedRedFives,s.wind,s.seatWind,s.scores,s.honba,s.sticks,s.indicators,s.riichi,!!s.furiten,
     s.threats,s.tableMelds,s.openCounts,s.kitaCounts,s.eventRule,s.dragonSeat,s.outSeats,s.spellCode,s.gaps,
     s.burstState,s.fateCounts,s.openTiles,s.starPool,s.wild,s.reachBet,s.doubleReach,
     s.threats.map(seat=>[s.rivers[seat],s.passedRiichi?.[seat]||[]])]);

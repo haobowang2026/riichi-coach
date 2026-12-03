@@ -231,6 +231,7 @@
       // immediately supersedes a manually confirmed, scoped display value.
       m.state={...m.state};delete m.state.eventRule;if(eventName)m.state.eventRule=selected;
       if(m.state.players===3&&coachJournal.matchLength())m.state.matchLength=coachJournal.matchLength();
+      if(m.state.matchLength==='south'&&coachJournal.rankedRedFives())m.state.rankedRedFives=true;
       const vals=manualRule?.values;
       if(!ruleInputs?.hidden && vals?.length&&vals.every(n=>n>0)){
         if(selected==='dragon'&&vals.length===1)m.state.dragonSeat=(m.state.seat+vals[0]-1)%4;

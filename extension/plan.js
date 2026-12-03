@@ -220,7 +220,7 @@ function ownerOf(sender){return [sender.tab?.id,sender.frameId,sender.documentId
 const tileSetKey=tiles=>[...tiles].sort().join(',');
 const meldKey=groups=>groups.map(g=>[!!g.closed,tileSetKey(g.tiles)]);
 function publicPosition(s){
-  return JSON.stringify([s.eventRule,s.matchLength,s.dragonSeat,s.outSeats,s.starPool,s.openTiles,s.fateCounts,s.spellCode,s.burstState,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
+  return JSON.stringify([s.eventRule,s.matchLength,!!s.rankedRedFives,s.dragonSeat,s.outSeats,s.starPool,s.openTiles,s.fateCounts,s.spellCode,s.burstState,s.roundNumber,s.players,s.seat,s.wind,s.seatWind,s.honba,s.sticks,s.wall,s.scores,s.indicators,
     s.rivers,s.threats,s.passedRiichi,!!s.riichi,!!s.furiten,s.kitaCounts,s.tableMelds?.map((g,i)=>i===s.seat?null:meldKey(g))]);
 }
 function rememberMeld(t,pick,receipt){
@@ -380,7 +380,7 @@ async function fetchCloud(t){
   if(t.s.kind==='rank'&&coachEvents.sanmaStyle(t.s)==='value'&&t.expiresAt-Date.now()>=650){
     const seed=valuePlan(t.s,t.items)?.pick?.tile||rankDiscards(t.s)?.discard;
     const projection=seed&&southValueLookahead(t.s,t.items,seed,{budgetMs:24});
-    if(projection?.rows?.length>=2)board.southLookahead={denominator:projection.denominator,
+    if(projection?.rows?.length>=2)board.southLookahead={denominator:projection.denominator,...(projection.rankedRedFives?{rankedRedFives:true}:{}),
       rows:projection.rows.map(r=>['discard '+r.tile,r.bigPaths,r.winPaths,r.pointMass])};
   }
   if(t.s.kind==='rank'&&(!t.s.eventRule||coachEvents.ordinary(t.s.eventRule))&&t.expiresAt-Date.now()>=450){
