@@ -118,6 +118,22 @@ function cleanBoard(x){
     if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
   }
   const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  if(x.drawProjection!=null){
+    const f=x.drawProjection,deck=players===3?108:136;
+    if(phase||event&&!eventRules.ordinary(event))invalid();
+    const unseen=integer(f.unseen,1,deck),draws=integer(f.draws,1,2);
+    if(draws>unseen||draws*players>board.remaining)invalid();
+    const rows=list(f.rows,2,r=>{
+      const label=action(r[0]);
+      if(!/^(discard|riichi) /.test(label)||!board.hand.includes(label.split(' ')[1]))invalid();
+      const d=integer(r[1],0,13),outs=integer(r[2],0,unseen);
+      const both=r[3]===null?null:integer(r[3],0,Math.round(10000*outs/unseen));
+      if(both!==null&&(draws!==2||d===0))invalid();
+      return [label,d,outs,both];
+    });
+    if(!rows.length||new Set(rows.map(r=>r[0])).size!==rows.length)invalid();
+    board.drawProjection={unseen,draws,rows};
+  }
   if(x.aheadAction!=null)board.aheadAction=action(x.aheadAction);
   if(x.aheadStyle!=null){
     if(!board.aheadAction||!aheadStyles.includes(x.aheadStyle))invalid();
@@ -389,6 +405,10 @@ function modelInput(board){
   if(extraWaits.length)packet.waits=extraWaits.map(([a,...values])=>[moves.get(a),...values]);
   const noRon=extraWaits.filter(r=>r[1]===0).map(r=>moves.get(r[0]));
   if(noRon.length)packet.ronCheck='IDs '+noRon.join('/')+' are tenpai with no live ordinary ron; compare tsumo or reshaping.';
+  if(board.drawProjection){
+    const f=board.drawProjection;
+    packet.drawProjection={unseen:f.unseen,draws:f.draws,rows:f.rows.map(([label,...rest])=>[moves.get(label),...rest])};
+  }
   return packet;
 }
 function southInstruction(style){
@@ -398,6 +418,7 @@ function southInstruction(style){
 }
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
+  if(packet.drawProjection)parts.push('drawProjection samples unseen physical tiles uniformly without replacement over uninterrupted own draws. Rows give move ID, shanten, first-draw effective copies (ordinary tsumo copies at tenpai), and chance in basis points of two successive advances (null if unmeasured). Use these to distinguish close alternatives alongside placement, yaku, payout and deal-in risk.');
   if(packet.s42Move)parts.push('s42Move is the verified four-player specialist choice. Weigh any switch against its safety, live waits and payout. With a large first-place lead, protect genbutsu against declared riichi unless the gain justifies exposure.');
   if(packet.earlierConditionalMove)parts.push('earlierConditionalMove was considered before this actual turn. Reassess all legal actions against the CURRENT public discards, waits, risk and scores.');
   if(eventRules.instructions[packet.eventRule])parts.push(eventRules.instructions[packet.eventRule]);

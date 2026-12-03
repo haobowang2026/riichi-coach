@@ -129,7 +129,7 @@ function aheadEvidence(s,items,menu,action){
 }
 function evaluateAhead(v,row,full,items,menu,history){
   if(!menu.size)return {...row};
-  const local=coachEvents.sanmaStyle(v)?decisionReply(v,items,null,performance.now()).advice:
+  const local=coachEvents.sanmaStyle(v)?decisionReply(v,items,null,performance.now(),null,false).advice:
     full&&v.players===4?coachDecision(v,items)?.advice:v.kind==='rank'?rankDiscards(v):adviseCall(v);
   const board=full?cloudBoard(v,items,menu,history):null;
   const plans=aheadPlans(v,items,menu,aheadAction(local),board);

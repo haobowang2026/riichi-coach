@@ -6,6 +6,7 @@
   let linkTimer=0,linkBackoff=1500,lastLinkCheck=0,checkingLink=false,linkDue=true,checkAgain=false,pageOpen=true;
   let lastChoice=null, lastRound=null, reviewText='',aheadId=null;
   let lastOffer=null,rearmCloud=null;
+  let compareDraws=null;
   let currentReasoning=coachReasoning.preferences({slug:'gpt-6.2-astra'});
   let tableStatus='', latestTable=null,latestState=null,latestHandKey=null,ruleSelect,ruleInputs,manualRule=null;
   const recent=[];
@@ -21,7 +22,7 @@
     if (box) {attach();return;}
     box=document.createElement('div');
     const root=box.attachShadow({mode:'open'});
-    paintGuide=buildCoachPanel(box,root);
+    paintGuide=buildCoachPanel(box,root,tileName,tile=>compareDraws?.(tile));
     card=root.querySelector('section');tileFace=root.querySelector('.tile');
     title=root.querySelector('strong');
     detail=root.querySelector('small');
@@ -90,6 +91,7 @@
     if(ticket)chrome.runtime.sendMessage({kind:'cloud-release',ticket}).catch(()=>{});
   }
   function reset(main,note='') {
+    compareDraws=null;
     decisionKey=null;aheadId=null;
     clearTimeout(clockTimer);turnClock=null;
     if(clockLine){clockLine.hidden=true;clockLine.textContent='';}
@@ -326,6 +328,14 @@
         return;
       }
       const guide=result.guide;
+      if(guide?.drawForecast){
+        compareDraws=async alternative=>{
+          if(!stillCurrent(token)||performance.now()>=timing.tableEnd)return null;
+          const res=await chrome.runtime.sendMessage({kind:'draw-comparison',position:{...m.state,kind:'rank'},
+            tile:a.discard,alternative,reach:!!a.reach,history});
+          return stillCurrent(token)&&performance.now()<timing.tableEnd?res?.forecast:null;
+        };
+      }
       showGuide(defending&&guide&&a.distance>0?{...guide,
         main:'先守住领先，打后'+a.distance+'向听',
         high:'下一巡先找立直家的现物。能安全进张时，再比较听牌张数和打点。'}:guide?.valueHint?{...guide,high:[guide.high,guide.valueHint].filter(Boolean).join('。')}:guide);

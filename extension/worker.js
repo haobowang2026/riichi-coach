@@ -220,7 +220,29 @@ function northBonus(s,seat){
   const n=s.kitaCounts?.[seat]||0;
   return s.players===3 && n?n*(1+tileCost('4z',s)):0;
 }
-importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','event-turns.js','s42.js','s42-policy.js','ahead.js','plan.js','archive-store.js');
+importScripts('trained.js','hand-coach.js','value-routes.js','table-guide.js','draw-forecast.js','event-turns.js','s42.js','s42-policy.js','ahead.js','plan.js','archive-store.js');
+const turnForecasts=new WeakMap();
+function turnForecast(s,items,tile,alternative,reach=false,budgetMs=16){
+  if(s.kind!=='rank'||!tile||s.eventRule&&!coachEvents.ordinary(s.eventRule))return null;
+  const cuts=items.filter(c=>c.type===1),chosen=cuts.find(c=>c.tile===tile);
+  if(!chosen)return null;
+  const old=turnForecasts.get(items);
+  if(old?.s===s&&old.tile===tile&&old.reach===reach&&(!alternative||old.alternative===alternative))return old.result;
+  const other=alternative?cuts.find(c=>c.tile===alternative):cuts.filter(c=>normal(c.tile)!==normal(tile)).sort((a,b)=>
+    Math.abs(a.metrics.distance-chosen.metrics.distance)-Math.abs(b.metrics.distance-chosen.metrics.distance)||
+    b.metrics.outs-a.metrics.outs||a.tile.localeCompare(b.tile))[0];
+  const result=drawForecast(s,items,tile,other?.tile,{budgetMs,reachTile:reach?tile:null});
+  if(result){
+    result.choices=cuts.filter(c=>!s.riichi||c.tile===s.lastDraw).map(c=>c.tile);result.reachTile=reach?tile:null;
+    const names=s.players===3?['自己','下家','上家']:['自己','下家','对家','上家'];
+    for(const row of result.rows){
+      row.bonusLost=tileCost(row.tile,s);
+      row.safety=s.threats.map(seat=>({opponent:names[(seat-s.seat+s.players)%s.players],safe:safeFor(row.tile,s,seat)}));
+    }
+    turnForecasts.set(items,{s,tile,alternative:other?.tile,reach,result});
+  }
+  return result;
+}
 function eventCandidates(s){
   const items=ruleCandidates(s);
   if(items.length<2)return items;
@@ -239,7 +261,8 @@ chrome.runtime.onInstalled?.addListener(async()=>{
   const existing=(await chrome.tabs.query({url:url+'*'}))[0];
   if(existing)await chrome.tabs.update(existing.id,{url,active:true});else await chrome.tabs.create({url});
 });
-function decisionReply(s,items,preferred,start,source){
+function decisionReply(s,items,preferred,start,source,withForecast=true){
+  const verified=!!preferred||!!source;
   const rulePass=!preferred && s.kind==='kan' && s.selfKans?.length>0;
   let engine=source||(s.eventRule&&!coachEvents.ordinary(s.eventRule)?'活动规则 · '+coachEvents.names[s.eventRule]:s.players===3?'三麻规则':preferred?'本机 S42':rulePass?'本机规则':'训练模型 V1');
   if(eventTurns.custom(s))return eventTurns.reply(s,preferred?.eventPick||items[0],engine);
@@ -291,14 +314,41 @@ function decisionReply(s,items,preferred,start,source){
     }else if(seed)preferred={pick:seed};
   }
   const usePick=s.players===4 || !!preferred?.pick;
-  const decision=usePick?coachDecision(s,items,preferred,!source&&!south,plan):null;
+  let decision=usePick?coachDecision(s,items,preferred,!source&&!south,plan):null;
   if(!source && decision?.changed==='value' && s.players===4 && !s.eventRule)engine='本机打点策略';
-  const advice=usePick?decision?.advice:(s.kind==='call'?adviseCall(s):localDiscard||rankDiscards(s));
+  let advice=usePick?decision?.advice:(s.kind==='call'?adviseCall(s):localDiscard||rankDiscards(s));
+  let forecast=null;
+  if(withForecast&&s.kind==='rank'&&advice?.discard&&(!s.planExpiresAt||s.planExpiresAt-Date.now()>=80)){
+    forecast=turnForecast(s,items,advice.discard,null,!!advice.reach);
+    const [one,two]=forecast?.rows||[];
+    if(!verified&&!plan&&!advice.defense&&!s.riichi&&!s.allowReach&&!leading(s)&&!threats(s).length&&
+       (!decision?.changed||decision.changed==='s42')&&one?.distance>0&&two?.distance===one.distance&&two.outs===one.outs&&
+       one.both!=null&&two.both!=null&&two.both-one.both>=.015&&tileCost(two.tile,s)===tileCost(one.tile,s)){
+      const left=items.find(c=>c.tile===one.tile),right=items.find(c=>c.tile===two.tile);
+      if(left&&right&&left.metrics.route===right.metrics.route&&left.metrics.quality===right.metrics.quality){
+        decision=coachDecision(s,items,{pick:right,reach:false},false,null);
+        advice=decision.advice;engine='本机两摸推演';
+        decision.reason='两种切法的向听和有效进张相同。按未见牌推算，打'+guideTile(two.tile)+'后连续两摸都推进的机会更高。';
+        forecast={...forecast,rows:[two,one]};
+      }
+    }
+  }
   let guide=null;
   try{guide=tableGuide(s,advice,decision);}catch{}
+  if(guide&&forecast)guide.drawForecast=forecast;
   return {advice,guide,review:decision?.review,engine,calc:performance.now()-start};
 }
 chrome.runtime.onMessage.addListener((s,sender,reply)=>{
+  if(s?.kind==='draw-comparison'){
+    const v=s.position;
+    if(!sender.tab||v?.kind!=='rank'||![3,4].includes(v.players)||!Array.isArray(v.hand)||v.hand.length>14||
+       !Array.isArray(v.visible)||v.visible.length>144||!v.hand.includes(s.tile)||!v.hand.includes(s.alternative))return;
+    try{
+      if(s.history?.events?.length<=256)v.passedRiichi=passedAfterRiichi(s.history,v.players);
+      reply({forecast:turnForecast(v,ruleCandidates(v),s.tile,s.alternative,!!s.reach,65)});
+    }catch{reply({forecast:null});}
+    return;
+  }
   if(s?.kind==='ahead-stop'){if(sender.tab)stopAhead(ownerOf(sender));reply({ok:true});return;}
   if(s?.kind==='open-plan-settings'){
     chrome.runtime.openOptionsPage().then(()=>reply({ok:true}),()=>reply({ok:false}));return true;

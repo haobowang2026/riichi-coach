@@ -63,12 +63,12 @@ function mianzi(bingpai, n = 1) {
     return max;
 }
 
-function mianzi_all(shoupai, jiangpai) {
+function mianzi_all(shoupai, jiangpai, solveSuit = mianzi) {
 
     let r = {
-        m: mianzi(shoupai._bingpai.m),
-        p: mianzi(shoupai._bingpai.p),
-        s: mianzi(shoupai._bingpai.s),
+        m: solveSuit(shoupai._bingpai.m),
+        p: solveSuit(shoupai._bingpai.p),
+        s: solveSuit(shoupai._bingpai.s),
     };
 
     let z = [0, 0, 0];
@@ -98,16 +98,16 @@ function mianzi_all(shoupai, jiangpai) {
     return min;
 }
 
-function xiangting_yiban(shoupai) {
+function xiangting_yiban(shoupai, solveSuit) {
 
-    let min = mianzi_all(shoupai);
+    let min = mianzi_all(shoupai, false, solveSuit);
 
     for (let s of ['m','p','s','z']) {
         let bingpai = shoupai._bingpai[s];
         for (let n = 1; n < bingpai.length; n++) {
             if (bingpai[n] >= 2) {
                 bingpai[n] -= 2;
-                let n_xiangting = mianzi_all(shoupai, true);
+                let n_xiangting = mianzi_all(shoupai, true, solveSuit);
                 bingpai[n] += 2;
                 if (n_xiangting < min) min = n_xiangting;
             }
@@ -158,9 +158,9 @@ function xiangting_qidui(shoupai) {
     return 13 - n_duizi * 2 - n_guli;
 }
 
-function xiangting(shoupai) {
+function xiangting(shoupai, solveSuit) {
     return Math.min(
-        xiangting_yiban(shoupai),
+        xiangting_yiban(shoupai, solveSuit),
         xiangting_guoshi(shoupai),
         xiangting_qidui(shoupai)
     );

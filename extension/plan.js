@@ -347,7 +347,17 @@ async function fetchCloud(t){
     if(!t.foreground&&!t.s.cloudForeground)return {cloudNote:'当前分支需要按实牌复核'};
   }
   if(t.expiresAt-Date.now()<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
-  const board=cloudBoard(t.s,t.items,t.menu,t.history),left=t.expiresAt-Date.now();
+  const board=cloudBoard(t.s,t.items,t.menu,t.history);
+  if(t.s.kind==='rank'&&(!t.s.eventRule||coachEvents.ordinary(t.s.eventRule))&&t.expiresAt-Date.now()>=450){
+    const cached=turnForecasts.get(t.items);
+    const primary=t.s42Action?.split(' ')[1]||cached?.tile||valuePlan(t.s,t.items)?.pick?.tile||t.items.find(c=>c.type===1)?.tile;
+    const forecast=turnForecast(t.s,t.items,primary,null,t.s42Action?.startsWith('riichi ')||false,10);
+    if(forecast){
+      board.drawProjection={unseen:forecast.unseen,draws:forecast.draws,rows:forecast.rows.map(r=>[
+        (forecast.reachTile===r.tile?'riichi ':'discard ')+r.tile,r.distance,r.outs,r.both==null?null:Math.round(r.both*10000)])};
+    }
+  }
+  const left=t.expiresAt-Date.now();
   if(left<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
   if(t.s42Action)board.s42Action=t.s42Action;
   if(t.ahead&&t.menu.has(t.ahead.action)){board.aheadAction=t.ahead.action;board.aheadStyle=t.ahead.style;}

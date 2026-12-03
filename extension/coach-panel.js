@@ -1,4 +1,4 @@
-function buildCoachPanel(box,root) {
+function buildCoachPanel(box,root,tileName,compareDraws) {
   const storageKey='riichi-coach-layout-v1';
   const prefs={alpha:.70,compact:false,tab:'strategy'};
   try{Object.assign(prefs,JSON.parse(localStorage.getItem(storageKey)||'{}'));}catch{}
@@ -62,6 +62,10 @@ function buildCoachPanel(box,root) {
     h4{margin:0 0 1px;color:var(--muted);line-height:1.45;font-family:inherit;font-size:10.5px;font-weight:550;letter-spacing:.05em}
     p{margin:0}.lesson,.main,.high,.situation,.foes{font-size:12.5px}.lesson{color:#f3e9c9}.high{color:#d7e9ce}
     .foes p+p{margin-top:4px}.review{margin-top:7px}.show-review{font-size:11.5px;color:var(--accent);border-bottom:1px dotted var(--line)}
+    .draw-rows{display:grid;gap:6px;margin:6px 0}.draw-row{padding:5px 8px;border-left:2px solid var(--line);background:rgb(8 23 22/.26);border-radius:3px}
+    .draw-row:first-child{border-color:var(--accent)}.draw-row b{font-weight:650}.draw-row p{font-variant-numeric:tabular-nums;color:var(--soft);font-size:12px}
+    .draw-detail{font-size:11.5px}.draw-detail summary{cursor:pointer;color:var(--accent);pointer-events:auto}
+    .draw-detail p{margin:3px 0}.draw-note{margin-top:5px;color:var(--muted);font-size:11px}
     .foot,.settings{flex:none;border-top:1px solid var(--line);padding:6px 13px}
     .rule-row{display:flex;align-items:center;flex-wrap:wrap;gap:7px;color:var(--muted);font-size:11.5px}
     .rule-row+.rule-row:not([hidden]){margin-top:4px}.rule-row select{max-width:174px;min-height:23px;border:0;border-radius:5px;background:#213933;color:var(--soft);padding:0 3px}
@@ -82,12 +86,17 @@ function buildCoachPanel(box,root) {
       <small></small><div class="cue" hidden></div><div class="turn-clock" hidden></div></div>
     <div class="more" hidden><div role="tablist" aria-label="提示详情" class="tabs">
       <button type="button" role="tab" id="tab-strategy" aria-controls="pane-strategy" data-tab="strategy">牌路</button>
-      <button type="button" role="tab" id="tab-table" aria-controls="pane-table" data-tab="table">桌况</button></div>
+      <button type="button" role="tab" id="tab-table" aria-controls="pane-table" data-tab="table">桌况</button>
+      <button type="button" role="tab" id="tab-draws" aria-controls="pane-draws" data-tab="draws" hidden>推演</button></div>
       <div class="scroll"><div class="page" role="tabpanel" id="pane-strategy" aria-labelledby="tab-strategy">
         <div class="block"><h4>这一巡怎么打</h4><p class="lesson"></p></div><div class="block"><h4>主攻思路</h4><p class="main"></p></div>
         <div class="block high-block"><h4 class="high-title">大牌机会</h4><p class="high"></p></div></div>
       <div class="page" role="tabpanel" id="pane-table" aria-labelledby="tab-table" hidden>
         <div class="block"><h4>我的顺位</h4><p class="situation"></p></div><div class="block"><h4>对手动向</h4><div class="foes"></div></div></div>
+      <div class="page" role="tabpanel" id="pane-draws" aria-labelledby="tab-draws" hidden>
+        <label class="rule-row draw-compare">比较弃牌 <select aria-label="比较弃牌"></select></label>
+        <div class="draw-rows"></div><details class="draw-detail"><summary>有效牌与后续切法</summary><div></div></details>
+        <p class="draw-note"></p><p class="draw-status" role="status"></p></div>
       <div class="page review" hidden><button type="button" class="show-review" aria-expanded="false">上巡回看</button><p class="review-line" hidden></p></div></div></div>
     <div class="foot"><label class="rule-row">本场玩法 <select class="rule-select" aria-label="本场玩法"></select></label><p class="event-note" hidden></p></div>
     <div class="settings" id="appearance" hidden><label>底色浓度 <input aria-label="底色浓度" type="range" min="25" max="95" step="5"></label>
@@ -179,10 +188,51 @@ function buildCoachPanel(box,root) {
   q('.tune').onclick=()=>{appearance.hidden=!appearance.hidden;q('.tune').setAttribute('aria-expanded',String(!appearance.hidden));restore();};
   q('.home').onclick=home;
   const tabs=[...root.querySelectorAll('[role=tab]')];
+  const drawTab=q('#tab-draws'),comparison=q('.draw-compare select'),drawStatus=q('.draw-status');
+  let initialForecast=null,shownForecast=null,requestId=0;
+  const pct=p=>(p*100).toFixed(1)+'%';
+  function displayForecast(f){
+    shownForecast=f;
+    const rows=[],details=[];
+    const line=(parent,tag,text)=>{const el=document.createElement(tag);el.textContent=text;parent.append(el);};
+    for(const [i,r] of f.rows.entries()){
+      const row=document.createElement('div');row.className='draw-row';
+      const goal=r.distance===0?'普通自摸':'进张';
+      line(row,'b',(i?'比较':'建议')+'打'+tileName(r.tile)+' · '+(r.distance?r.distance+'向听':'听牌'));
+      line(row,'p','下一摸'+goal+' '+pct(r.first)+(r.second==null?'':' · 两摸内'+goal+' '+pct(r.second)));
+      if(r.both!=null)line(row,'p',(r.distance===1?'先听牌再自摸 ':'两摸连续推进 ')+pct(r.both));
+      const costs=[r.bonusLost?'打出'+r.bonusLost+'番宝牌':'',...(r.safety||[]).map(x=>x.opponent+'立直'+(x.safe?'现物':'未确认安全'))].filter(Boolean);
+      if(costs.length)line(row,'p',costs.join(' · '));
+      rows.push(row);
+      const info=document.createElement('div');
+      line(info,'p','打'+tileName(r.tile)+'后，'+(r.gains?.length?r.gains.map(g=>tileName(g.tile)+'×'+g.left).join('、'):'当前没有有效活张')+'。');
+      for(const b of r.branches||[]){
+        line(info,'p','摸'+tileName(b.draw)+' → 打'+tileName(b.follow)+'，下摸'+(r.distance===1?'可自摸':'可再进张')+'的牌未见'+b.outs+'枚。');
+      }
+      details.push(info);
+    }
+    q('.draw-rows').replaceChildren(...rows);q('.draw-detail div').replaceChildren(...details);
+    q('.draw-note').textContent='从'+f.unseen+'枚未见牌中等可能抽取，假设期间无人鸣牌或和牌，未进张时摸切。自摸按常规役计算。'+
+      (f.draws===1?'余牌只够再摸一次。':'')+(f.draws===2&&f.rows.some(r=>r.distance>0&&r.both==null)?'连续推进的部分分支尚未算完。':'');
+  }
+  async function compare(tile){
+    const seq=++requestId;drawStatus.textContent='正在比较…';
+    try{
+      const f=await compareDraws(tile);
+      if(seq!==requestId)return;
+      if(!f||f.rows[1]?.tile!==tile)throw Error();
+      displayForecast(f);drawStatus.textContent='';
+    }catch{
+      if(seq!==requestId)return;
+      comparison.value=shownForecast?.rows[1]?.tile||'';drawStatus.textContent='当前操作已变化或比较未完成。';
+    }
+  }
+  comparison.onchange=()=>compare(comparison.value);
   function pane(name,persist=false){
-    prefs.tab=name==='table'?'table':'strategy';
+    if(persist)prefs.tab=name;
+    const visible=tabs.filter(t=>!t.hidden),selected=visible.find(t=>t.dataset.tab===name)||visible[0];
     for(const tab of tabs){
-      const active=tab.dataset.tab===prefs.tab;
+      const active=tab===selected;
       tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;
       q('#'+tab.getAttribute('aria-controls')).hidden=!active;
     }
@@ -192,7 +242,8 @@ function buildCoachPanel(box,root) {
     tab.onclick=()=>pane(tab.dataset.tab,true);
     tab.onkeydown=e=>{
       if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
-      e.preventDefault();e.stopPropagation();const next=e.key==='Home'?tabs[0]:e.key==='End'?tabs[1]:tabs.find(t=>t!==tab);
+      e.preventDefault();e.stopPropagation();const visible=tabs.filter(t=>!t.hidden),i=visible.indexOf(tab);
+      const next=e.key==='Home'?visible[0]:e.key==='End'?visible.at(-1):visible[(i+(e.key==='ArrowRight'?1:-1)+visible.length)%visible.length];
       pane(next.dataset.tab,true);next.focus();
     };
   }
@@ -215,6 +266,17 @@ function buildCoachPanel(box,root) {
   }).observe(box);
   requestAnimationFrame(restore);
   return data=>{
+    const f=data?.drawForecast||null;
+    if(f!==initialForecast){
+      initialForecast=f;shownForecast=null;requestId++;drawStatus.textContent='';drawTab.hidden=!f;q('.draw-detail').open=false;
+      if(f){
+        const otherTiles=f.choices.filter(t=>t!==f.rows[0].tile);
+        comparison.replaceChildren(...otherTiles.map(t=>new Option(tileName(t),t)));
+        q('.draw-compare').hidden=!otherTiles.length;
+        comparison.value=f.rows[1]?.tile||'';displayForecast(f);
+      }
+      pane(prefs.tab);
+    }
     more.hidden=!data;
     const note=q('.event-note');note.textContent=data?.eventLine||'';note.hidden=!note.textContent;
     if(!data)return;
