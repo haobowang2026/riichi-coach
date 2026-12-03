@@ -118,6 +118,20 @@ function cleanBoard(x){
     if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
   }
   const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  if(x.southLookahead!=null){
+    const f=x.southLookahead;
+    if(eventRules.sanmaStyle(board)!=='value'||phase||board.offered||board.remaining<6)invalid();
+    const denominator=integer(f.denominator,2,108*107),pool=(1+Math.sqrt(1+4*denominator))/2;
+    if(!Number.isInteger(pool))invalid();
+    const rows=list(f.rows,3,r=>{
+      const label=action(r[0]),t=label.split(' ')[1];
+      if(label!=='discard '+t||!board.hand.includes(t)||!board.efficiency.some(e=>e[0]===t&&e[1]===1))invalid();
+      const wins=integer(r[2],0,denominator);
+      return [label,integer(r[1],0,wins),wins,integer(r[3],0,wins*1000000)];
+    });
+    if(rows.length<2||rows.length!==new Set(rows.map(r=>r[0])).size)invalid();
+    board.southLookahead={denominator,rows};
+  }
   if(x.drawProjection!=null){
     const f=x.drawProjection,deck=players===3?108:136;
     if(phase||event&&!eventRules.ordinary(event))invalid();
@@ -383,6 +397,11 @@ function modelInput(board){
   if(board.furiten)packet.furiten=true;
   if(board.offered)packet.offer=[board.offered,board.fromSeat];
   if(board.drawn)packet.drawn=board.drawn;
+  if(board.southLookahead){
+    const f=board.southLookahead;
+    packet.southTwoDraw=f.rows.map(([label,big,wins,points])=>[moves.get(label),
+      Math.round(big*10000/f.denominator),Math.round(wins*10000/f.denominator),wins?Math.round(points/wins):0]);
+  }
   if(board.value){
     const v=board.value,[kind,suit]=v.id.split('-');
     const route={half:'half flush',flush:'full flush',straight:'straight 123/456/789',mixed:'mixed triple sequence',pairs:'seven pairs',triplets:'all triplets',tanyao:'all simples',honor:'value honor set',orphans:'thirteen orphans'}[kind];
@@ -429,6 +448,7 @@ function instructionsFor(packet){
   if(packet.eventRule==='chant')parts.push('Chanting: each seat row is [last cut (0 none,1 held,2 drawn), run, longest held, longest drawn] in its remaining river. Each category adds 1/2/3/5/12 han at held 3/6/9/12/18 or drawn 3/5/7/9/12. A claimed discard leaves that river. bonusAfterHandOrDrawCut gives our two projected totals. Discarding the drawn face uses the drawn copy unless marked held. Same shape and safety, different bonus. Ron estimates include that choice. Balance bonus against speed, yaku and opponents.');
   if(packet.players===3)parts.push('Sanma: three seats, no chi or 2m-8m; 1m/9m indicate each other. Kita extracts North for a replacement draw and bonus dora, keeps the hand closed and does not provide a yaku. Standard ranked tsumo pays from two opponents. Use the offered menu.');
   if(packet.sanmaStrategy)parts.push(southInstruction(packet.sanmaStrategy)+' Final three fields in a waits row give live tsumo copies, minimum and maximum collected from both opponents.');
+  if(packet.southTwoDraw)parts.push('southTwoDraw rows give discard ID, basis points for mangan-or-better tsumo on the second own draw, basis points for any such ordinary tsumo, and mean two-payer points on a win. These one-shanten lines assume uninterrupted random draws without replacement and a first draw into tenpai, then a legal discard favoring high-value waits. Missing reds and ura are not priced. Weigh scored paths alongside risk, longer routes and placement.');
   if(packet.shapeByShanten)parts.push('Use the computed tradeoffs: shapeByShanten groups [move ID, unseen outs] best first at each distance. Compare speed, hand value and defense without recounting the tiles.');
   if(packet.valueRoute)parts.push('valueRoute rows: ID, overall shanten, unseen improving copies, target shanten (null means outside search or blocked), target improving copies, yaku han if achieved, compatible visible bonus. '+
     (packet.sanmaStrategy==='value'?'Favor a credible larger payout even at the measured one-shanten cost early. ':'Prefer favor when safety and speed are close, especially behind first. ')+

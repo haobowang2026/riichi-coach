@@ -66,6 +66,10 @@ function buildCoachPanel(box,root,tileName,compareDraws) {
     .draw-row:first-child{border-color:var(--accent)}.draw-row b{font-weight:650}.draw-row p{font-variant-numeric:tabular-nums;color:var(--soft);font-size:12px}
     .draw-detail{font-size:11.5px}.draw-detail summary{cursor:pointer;color:var(--accent);pointer-events:auto}
     .draw-detail p{margin:3px 0}.draw-note{margin-top:5px;color:var(--muted);font-size:11px}
+    .south-paths table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+    .south-paths th,.south-paths td{text-align:right;padding:2px 0}
+    .south-paths th{font-weight:500;color:var(--muted)}.south-paths th:first-child,.south-paths td:first-child{text-align:left}
+    .south-paths tr[data-chosen="true"]{color:var(--accent);font-weight:650}
     .foot,.settings{flex:none;border-top:1px solid var(--line);padding:6px 13px}
     .rule-row{display:flex;align-items:center;flex-wrap:wrap;gap:7px;color:var(--muted);font-size:11.5px}
     .rule-row+.rule-row:not([hidden]){margin-top:4px}.rule-row select{max-width:174px;min-height:23px;border:0;border-radius:5px;background:#213933;color:var(--soft);padding:0 3px}
@@ -90,7 +94,10 @@ function buildCoachPanel(box,root,tileName,compareDraws) {
       <button type="button" role="tab" id="tab-draws" aria-controls="pane-draws" data-tab="draws" hidden>推演</button></div>
       <div class="scroll"><div class="page" role="tabpanel" id="pane-strategy" aria-labelledby="tab-strategy">
         <div class="block"><h4>这一巡怎么打</h4><p class="lesson"></p></div><div class="block"><h4>主攻思路</h4><p class="main"></p></div>
-        <div class="block high-block"><h4 class="high-title">大牌机会</h4><p class="high"></p></div></div>
+        <div class="block high-block"><h4 class="high-title">大牌机会</h4><p class="high"></p></div>
+        <div class="block south-paths" hidden><h4>第一摸听牌，第二摸自摸</h4>
+          <table aria-label="三人南两摸打点比较"><thead><tr><th>弃牌</th><th>满贯及以上</th><th>全部自摸</th></tr></thead><tbody></tbody></table>
+          <p class="draw-note">按未见牌等可能抽取，假设途中无人鸣牌或和牌。可立直时按立直估算，未来赤五按普通五计，里宝未计。</p></div></div>
       <div class="page" role="tabpanel" id="pane-table" aria-labelledby="tab-table" hidden>
         <div class="block"><h4>我的顺位</h4><p class="situation"></p></div><div class="block"><h4>对手动向</h4><div class="foes"></div></div></div>
       <div class="page" role="tabpanel" id="pane-draws" aria-labelledby="tab-draws" hidden>
@@ -282,6 +289,18 @@ function buildCoachPanel(box,root,tileName,compareDraws) {
     if(!data)return;
     q('.lesson').textContent=data.lesson;q('.situation').textContent=data.situation;
     q('.main').textContent=data.main;q('.high').textContent=data.high;q('.high-block').hidden=!data.high;
+    const south=data.southLookahead,paths=q('.south-paths');
+    paths.hidden=!south?.rows?.length;
+    if(!paths.hidden){
+      const percent=n=>(100*n/south.denominator).toFixed(2)+'%';
+      paths.querySelector('tbody').replaceChildren(...south.rows.map(r=>{
+        const tr=document.createElement('tr'),chosen=r.tile===south.selected;tr.dataset.chosen=String(chosen);
+        for(const value of [(chosen?'建议打':'打')+tileName(r.tile),percent(r.bigPaths),percent(r.winPaths)]){
+          const td=document.createElement('td');td.textContent=value;tr.append(td);
+        }
+        return tr;
+      }));
+    }
     q('.review').hidden=!data.review;q('.review-line').hidden=!prefs.review;
     q('.show-review').setAttribute('aria-expanded',String(!!prefs.review));q('.review-line').textContent=data.review||'';
     q('.foes').replaceChildren(...data.opponents.map(text=>{const p=document.createElement('p');p.textContent=text;return p;}));

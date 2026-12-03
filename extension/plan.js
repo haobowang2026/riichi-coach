@@ -106,9 +106,38 @@ function openTenpaiDraws(hand,groups,s,known,firstOut,deadline){
   }
   return copies;
 }
+// A pon may leave several legal tenpai discards. Send one additional line
+// only when actual live mangan ron waits improve over the default follow.
+function southPonAlternative(s,c,known,menu,deadline){
+  if(c.type!==3||c.metrics.distance!==0||performance.now()>=deadline)return null;
+  const limit=s.seatWind===0?12000:8000,threat=threats(s);
+  const big=r=>r.wins.reduce((n,w)=>n+(w.ron>=limit?w.left:0),0);
+  const base=c.ready||(c.ready=readyValue(afterMove(c),c.groups,s,known,c.follow));
+  const benchmark=big(base),risk=danger(c.follow,s,threat);
+  let best=null,most=benchmark;
+  for(const follow of new Set(c.hand)){
+    if(performance.now()>=deadline)break;
+    if(follow===c.follow||!menu.has('pon '+c.used.join(' ')+' then '+follow)||danger(follow,s,threat)>risk)continue;
+    const alt={...c,follow,ready:null,plans:null},hand=afterMove(alt);
+    if(xiangting(shapeFor(hand,c.groups))!==0)continue;
+    const ready=readyValue(hand,c.groups,s,known,follow),large=big(ready);
+    if(large<=benchmark||large<most||large===most&&best&&ready.mass<=best.ready.mass)continue;
+    alt.ready=ready;alt.metrics=evaluate(hand,c.groups,s,known,follow);
+    best=alt;most=large;
+  }
+  return best;
+}
 function decisionEvidence(s,items,menu){
   const known=knownCounts(s),calls=[],waits=[],deadline=performance.now()+35;
-  for(const c of items){
+  const measured=items.slice();
+  if(s.kind==='call'&&coachEvents.sanmaStyle(s)==='value'){
+    const until=performance.now()+10;
+    for(const c of items){
+      const alternate=southPonAlternative(s,c,known,menu,until);
+      if(alternate)measured.push(alternate);
+    }
+  }
+  for(const c of measured){
     const m=c.metrics;
     let action;
     if(c.type===1)action='discard '+c.tile;
@@ -348,6 +377,12 @@ async function fetchCloud(t){
   }
   if(t.expiresAt-Date.now()<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
   const board=cloudBoard(t.s,t.items,t.menu,t.history);
+  if(t.s.kind==='rank'&&coachEvents.sanmaStyle(t.s)==='value'&&t.expiresAt-Date.now()>=650){
+    const seed=valuePlan(t.s,t.items)?.pick?.tile||rankDiscards(t.s)?.discard;
+    const projection=seed&&southValueLookahead(t.s,t.items,seed,{budgetMs:24});
+    if(projection?.rows?.length>=2)board.southLookahead={denominator:projection.denominator,
+      rows:projection.rows.map(r=>['discard '+r.tile,r.bigPaths,r.winPaths,r.pointMass])};
+  }
   if(t.s.kind==='rank'&&(!t.s.eventRule||coachEvents.ordinary(t.s.eventRule))&&t.expiresAt-Date.now()>=450){
     const cached=turnForecasts.get(t.items);
     const primary=t.s42Action?.split(' ')[1]||cached?.tile||valuePlan(t.s,t.items)?.pick?.tile||t.items.find(c=>c.type===1)?.tile;

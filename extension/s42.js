@@ -92,7 +92,7 @@ function verifiedPick(s,items,result,options){
     const follow=(result.follow||[]).map(mjTile).find(t=>pick.hand.includes(t)&&!forbidden.includes(normal(t)));
     if(!follow)return null;
     if(follow!==pick.follow){
-      pick={...pick,follow};
+      pick={...pick,follow,ready:null,plans:null};
       pick.metrics=evaluate(afterMove(pick),pick.groups,s,knownCounts(s),follow);
     }
   }

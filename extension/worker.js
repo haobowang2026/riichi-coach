@@ -304,12 +304,18 @@ function decisionReply(s,items,preferred,start,source,withForecast=true){
   }
   if(s.kind==='kan')return {guide:tableGuide({...s,display:'kan'},null),engine};
   const plan=south?southPlan:valuePlan(s,items);
+  let southLook=null;
   if((plan||south) && s.players===3 && !preferred){
     const base=s.kind==='call'?adviseCall(s):localDiscard||rankDiscards(s);
     const seed=items.find(c=>s.kind==='rank'?c.tile===base?.discard:base?.pass?c.type===0:
       c.type===base?.type&&c.used?.slice().sort().join()===base?.used?.slice().sort().join());
     if(south){
-      const paid=southWaitChoice(s,items,seed),pick=plan?.pick||paid?.pick||seed;
+      const paid=southWaitChoice(s,items,seed);
+      let pick=plan?.pick||paid?.pick||seed;
+      if(withForecast&&pick?.type===1&&pick.metrics.distance===1&&(!s.planExpiresAt||s.planExpiresAt-Date.now()>=100)){
+        southLook=southValueLookahead(s,items,pick.tile);
+        if(southLook&&southLook.pick!==pick.tile)pick=items.find(c=>c.tile===southLook.pick);
+      }
       if(pick)preferred={pick,reach:pick.type===1&&(paid?.pick===pick?paid.reach:!!pick.ready?.reach)};
     }else if(seed)preferred={pick:seed};
   }
@@ -321,7 +327,7 @@ function decisionReply(s,items,preferred,start,source,withForecast=true){
   if(withForecast&&s.kind==='rank'&&advice?.discard&&(!s.planExpiresAt||s.planExpiresAt-Date.now()>=80)){
     forecast=turnForecast(s,items,advice.discard,null,!!advice.reach);
     const [one,two]=forecast?.rows||[];
-    if(!verified&&!plan&&!advice.defense&&!s.riichi&&!s.allowReach&&!leading(s)&&!threats(s).length&&
+    if(!verified&&!plan&&!southLook&&!advice.defense&&!s.riichi&&!s.allowReach&&!leading(s)&&!threats(s).length&&
        (!decision?.changed||decision.changed==='s42')&&one?.distance>0&&two?.distance===one.distance&&two.outs===one.outs&&
        one.both!=null&&two.both!=null&&two.both-one.both>=.015&&tileCost(two.tile,s)===tileCost(one.tile,s)){
       const left=items.find(c=>c.tile===one.tile),right=items.find(c=>c.tile===two.tile);
@@ -335,6 +341,11 @@ function decisionReply(s,items,preferred,start,source,withForecast=true){
   }
   let guide=null;
   try{guide=tableGuide(s,advice,decision);}catch{}
+  if(guide&&advice?.discard&&south==='value'){
+    const cached=southLookaheads.get(items);
+    const priced=southLook||(cached?.s===s?cached.result:null);
+    if(priced?.rows.some(row=>row.tile===advice.discard))guide.southLookahead={...priced,selected:advice.discard};
+  }
   if(guide&&forecast)guide.drawForecast=forecast;
   return {advice,guide,review:decision?.review,engine,calc:performance.now()-start};
 }
