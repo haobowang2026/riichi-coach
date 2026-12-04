@@ -2,12 +2,12 @@
 
 在 Windows 桌面窗口里打开雀魂。提示板会根据自己的手牌和公开桌况比较弃牌、鸣牌、立直和攻守选择，由玩家点击牌桌。
 
-**[下载 Windows x64 单文件版 1.10.2](https://github.com/haobowang2026/riichi-coach/releases/download/v1.10.2/RiichiCoach-1.10.2-win-x64.exe)** · [所有版本与 SHA‑256 校验文件](https://github.com/haobowang2026/riichi-coach/releases)
+**[下载 Windows x64 单文件版 1.10.3](https://github.com/haobowang2026/riichi-coach/releases/download/v1.10.3/RiichiCoach-1.10.3-win-x64.exe)** · [所有版本与 SHA‑256 校验文件](https://github.com/haobowang2026/riichi-coach/releases)
 
 ## 开始使用
 
-1. 在 Windows 10 或 11 的 64 位电脑上，双击下载的 `RiichiCoach-1.10.2-win-x64.exe`。首次启动会释放本机组件，打开独立的雀魂窗口。建议把这个文件保留在方便找到的位置。
-2. 在游戏窗口登录自己的雀魂账号。默认打开中文大厅，窗口上方的 **大厅** 菜单也可切换日本語和 English。提示板显示 **S42 教练 1.10.2就绪** 后即可开局。常规三人南段位场从东一局开始追大牌。在未识别场制的友人桌或半途打开的牌桌，可以在 **本场玩法** 选择 **三人南 · 追大牌**。
+1. 在 Windows 10 或 11 的 64 位电脑上，双击下载的 `RiichiCoach-1.10.3-win-x64.exe`。首次启动会释放本机组件，打开独立的雀魂窗口。建议把这个文件保留在方便找到的位置。
+2. 在游戏窗口登录自己的雀魂账号。默认打开中文大厅，窗口上方的 **大厅** 菜单也可切换日本語和 English。提示板显示 **S42 教练 1.10.3就绪** 后即可开局。常规三人南段位场从东一局开始追大牌。在未识别场制的友人桌或半途打开的牌桌，可以在 **本场玩法** 选择 **三人南 · 追大牌**。
 3. 想用云端时，点窗口上方的 **模型设置 → 使用 ChatGPT 登录**，在官方页面授权自己的账号，在模型下方选择实牌和预案的思考强度，再点 **保存并使用**。云端使用该账号允许的额度，首次启动默认使用本机模式。
 
 发行包自带 CPU 模型、Python、Node 和所需组件。桌面窗口使用微软 Edge WebView2，缺少它时会提示运行随包附带的微软在线安装程序。游戏和可选的云端推理需要网络。
@@ -28,6 +28,12 @@
 在通常三麻或四麻轮到自己弃牌时，打开提示板的 **推演**，可以比较推荐弃牌和备选弃牌，也可以另选手中能打的一张牌。未听时比较下一摸和两摸内至少一次降低向听数的机会。已经听牌时比较有役自摸机会。
 
 估算按自己的手牌和公开牌面扣除已见张数，将其余实牌视为等可能且不放回。两摸内至少进张一次的数值假定期间无人鸣牌或和牌，摸到无效牌就摸切。剩余巡目足够且分支全部算完时，还能查看连续两摸都推进的机会和进张后的弃牌。
+
+## 牌河与终盘复核
+
+通常三麻、四麻会结合副露次数、已亮役牌和宝牌、各家牌河与剩余巡目比较危险度。现物只针对对应的对手。筋和已见四枚的牌只用于比较风险。预案命中后按当前可选动作、进张数量和牌河重算。若改用本机复核结果，面板会标明原因。
+
+南场末局及西入时，「桌况」列出直击前一位或荣和其他家所需的点数。比较听牌时分别模拟各家放铳、自摸两家或三家支付、本场、供托及同点顺序。这里显示和牌后的即时顺位，连庄和延长局仍可能改变终局结果。
 
 ## 三人南的进攻选择
 
@@ -63,7 +69,7 @@ Astra 的模型目录还会列出极致（ultra），当前订阅 Responses 接�
 
 ```powershell
 python tools/build.py
-$exe = (Resolve-Path 'dist/RiichiCoach-1.10.2-win-x64.exe').Path
+$exe = (Resolve-Path 'dist/RiichiCoach-1.10.3-win-x64.exe').Path
 $report = Join-Path $env:TEMP 'riichi-coach-selftest.json'
 $check = Start-Process -FilePath $exe -ArgumentList ('--self-test "' + $report + '"') -WindowStyle Hidden -Wait -PassThru
 if ($check.ExitCode) { throw (Get-Content -Raw -LiteralPath $report) }

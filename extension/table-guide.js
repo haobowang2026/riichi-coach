@@ -20,6 +20,7 @@ function opponentGuide(s){
     if(s.eventRule==='burst' && s.burstState?.[seat]?.[1])signs.push('已过载 · 放铳多计两番');
     if(s.eventRule==='blood'&&s.gaps)signs.push('定缺'+coachSuits[s.gaps[seat]]);
     if(s.threats.includes(seat))signs.push('已立直');
+    else if(openPressure(s,seat))signs.push(s.openCounts[seat]+'副露，注意放铳');
     if(s.players===3 && s.kitaCounts?.[seat])signs.push('已拔北 '+s.kitaCounts[seat]+' 张');
     const suited=melds.filter(g=>g.tiles[0][1]!=='z'),suits=new Set(suited.map(g=>g.tiles[0][1]));
     if(suited.length>=2 && suits.size===1)signs.push('两组以上'+coachSuits[[...suits][0]]+'子面子，可能染手');
@@ -218,6 +219,8 @@ function handGuide(s,advice,decision){
 function tableGuide(s,advice,decision){
   if(!Number.isInteger(s.seat))return null;
   const guide=handGuide(s,advice,decision),style=coachEvents.sanmaStyle(s);
+  const target=placementText(s);
+  if(target)guide.situation=tablePosition(s).standing+' · 余牌'+s.wall+'张。'+target;
   if(style)guide.eventLine=style==='protect'?'三人南 · 大幅领先，优先守住第一':'三人南 · 追大牌，比较满贯和跳满机会';
   return guide;
 }

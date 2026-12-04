@@ -63,6 +63,8 @@ function readyValue(hand,groups,s,known,discard,origin,concealed=false) {
       const ron=furiten || coachEvents.spell(s,0,1)&&s.seatWind===0&&closed&&!plan.reach?null:scoring.hule(shape,tile+'+',params);
       const tsumo=scoring.hule(shape.clone().zimo(tile),null,params);
       const amounts=coachEvents.payments(s,ron,tsumo,plan.reach&&!s.riichi?plan.bet:0,discard);
+      if(tsumo?.fenpei&&closingHand(s))amounts.tsumoPayments=s.scores.map((_,i)=>
+        Math.max(0,-tsumo.fenpei[(s.seatWind+i-s.seat+s.players)%s.players]));
       if(s.eventRule==='burst'){
         if(ron?.defen && s.burstState?.some(x=>x[1])){
           const boosted=scoring.hule(shape,tile+'+',{...params,coachEventHan:params.coachEventHan+2})?.defen||ron.defen;

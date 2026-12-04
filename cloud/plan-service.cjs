@@ -118,6 +118,15 @@ function cleanBoard(x){
     if(x.afterKita!=null)board.afterKita=[integer(x.afterKita[0],-1,13),integer(x.afterKita[1],0,108)];
   }
   const action=a=>{if(!board.choices.includes(a))invalid();return a;};
+  if(x.pressure){
+    board.pressure=list(x.pressure,players-1,i=>{
+      seat(i);
+      if(i===board.seat||board.melds[i].filter(g=>!g.closed).length<2)invalid();
+      return i;
+    });
+  }
+  if(x.riverRiskRows)board.riverRiskRows=list(x.riverRiskRows,14,r=>[action(r[0]),integer(r[1],0,150)]);
+  if(x.finishes)board.finishes=list(x.finishes,100,r=>[action(r[0]),integer(r[1],0,544),integer(r[2],0,544),integer(r[3],0,544)]);
   if(x.southLookahead!=null){
     const f=x.southLookahead;
     if(eventRules.sanmaStyle(board)!=='value'||phase||board.offered||board.remaining<6)invalid();
@@ -398,6 +407,9 @@ function modelInput(board){
   if(board.furiten)packet.furiten=true;
   if(board.offered)packet.offer=[board.offered,board.fromSeat];
   if(board.drawn)packet.drawn=board.drawn;
+  if(board.pressure)packet.openThreats=board.pressure;
+  if(board.riverRiskRows)packet.riverRisk=board.riverRiskRows.map(([a,risk])=>[moves.get(a),risk]);
+  if(board.finishes)packet.rankOutcomes=board.finishes.map(([a,...values])=>[moves.get(a),...values]);
   if(board.southLookahead){
     const f=board.southLookahead;
     if(f.rankedRedFives)packet.southRankedReds=true;
@@ -439,6 +451,8 @@ function southInstruction(style){
 }
 function instructionsFor(packet){
   const parts=[packet.offer && packet.calls?'Riichi call decision. Shanten, improvement and ron values are already computed. Compare the options for first-place chances and deal-in risk. Respond immediately with the chosen ID only.':quickInstruction];
+  if(packet.openThreats||packet.riverRisk)parts.push('openThreats are dangerous open hands without confirmed riichi. riverRisk is [discard ID, relative danger] from current rivers, open value, suji and exhausted tiles. Lower is safer, not a probability. Prefer genbutsu when speed and value are similar.');
+  if(packet.rankOutcomes)parts.push('Late match rankOutcomes: [move ID, first-place outcomes, improved-rank outcomes, all winning outcomes]. Counts weight unseen copies for each individual ron payer or tsumo, including honba, sticks and tie order. Compare attainable rank changes, not just speed. Dealer repeats and extensions can continue play.');
   if(packet.drawProjection)parts.push('drawProjection samples unseen physical tiles uniformly without replacement over uninterrupted own draws. Rows give move ID, shanten, first-draw effective copies (ordinary tsumo copies at tenpai), and chance in basis points of two successive advances (null if unmeasured). Use these to distinguish close alternatives alongside placement, yaku, payout and deal-in risk.');
   if(packet.s42Move)parts.push('s42Move is the verified four-player specialist choice. Weigh any switch against its safety, live waits and payout. With a large first-place lead, protect genbutsu against declared riichi unless the gain justifies exposure.');
   if(packet.earlierConditionalMove)parts.push('earlierConditionalMove was considered before this actual turn. Reassess all legal actions against the CURRENT public discards, waits, risk and scores.');

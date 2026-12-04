@@ -128,7 +128,7 @@ function southPonAlternative(s,c,known,menu,deadline){
   return best;
 }
 function decisionEvidence(s,items,menu){
-  const known=knownCounts(s),calls=[],waits=[],deadline=performance.now()+35;
+  const known=knownCounts(s),calls=[],waits=[],finishes=[],deadline=performance.now()+35;
   const measured=items.slice();
   if(s.kind==='call'&&coachEvents.sanmaStyle(s)==='value'){
     const until=performance.now()+10;
@@ -174,6 +174,10 @@ function decisionEvidence(s,items,menu){
           row.push(ownDraw.reduce((n,w)=>n+w.left,0),ownDraw.length?Math.min(...ownDraw.map(w=>w.tsumo)):0,Math.max(0,...ownDraw.map(w=>w.tsumo)));
         }
         waits.push(row);
+        if(closingHand(s)){
+          const p=placementOuts(s,plan);
+          finishes.push([label,p.first,p.up,p.live]);
+        }
       }
     }
     if(s.eventRule==='night'&&c.type===1){
@@ -186,7 +190,12 @@ function decisionEvidence(s,items,menu){
     }
   }
   const value=valueEvidence(s,items,menu);
-  return {calls,waits,...(value?{value}: {})};
+  const opponents=threats(s);
+  const pressure=opponents.filter(i=>openPressure(s,i)>0);
+  const riverRiskRows=opponents.length&&regularDesk(s)?items.filter(c=>c.type===1).map(c=>
+    ['discard '+c.tile,opponents.reduce((n,i)=>n+riverRisk(s,c.tile,i,known),0)]):[];
+  return {calls,waits,...(value?{value}: {}),...(pressure.length?{pressure}:{}),
+    ...(riverRiskRows.length?{riverRiskRows}:{}),...(finishes.length?{finishes}:{})};
 }
 function cloudBoard(s,items,menu,history){
   const melds=s.tableMelds||Array.from({length:s.players},(_,i)=>i===s.seat?s.groups:[]);
@@ -250,6 +259,7 @@ function continuedMeld(s,items,options,history,start,owner){
       verifiedPick(s,items,{key:discard.key},options);
     if(chosen){
       const result=decisionReply(s,items,chosen,start,'ChatGPT 订阅 · '+p.receipt.reported+(s.players===3?' · 三麻':s.eventRule?' · '+coachEvents.names[s.eventRule]:'')+' · 鸣牌时已选');
+      if(result.rechecked){meldPlans.delete(owner);return result;}
       return {...result,cloudReceipt:{...p.receipt,fromStep:p.step}};
     }
   }
@@ -292,6 +302,7 @@ function fromCloudPlan(s,items,options,menu,prior,start,owner,history){
   if(!pick)return null;
   const receipt={...prior.receipt,aheadStep:prior.step};
   const result=decisionReply(s,items,pick,start,'ChatGPT 订阅 · '+receipt.reported+(s.players===3?' · 三麻':s.eventRule?' · '+coachEvents.names[s.eventRule]:''));
+  if(result.rechecked){meldPlans.delete(owner);return {...result,prior:{...prior,exact:false}};}
   if(aheadAction(result.advice)!==prior.action)return null;
   rememberMeld({s,history,owner},pick.pick,receipt);
   return {...result,prior,cloudReceipt:receipt};
@@ -395,7 +406,7 @@ async function fetchCloud(t){
   const left=t.expiresAt-Date.now();
   if(left<150)return {cloudNote:'云端超时',cloudCode:'timeout'};
   if(t.s42Action)board.s42Action=t.s42Action;
-  if(t.ahead&&t.menu.has(t.ahead.action)){board.aheadAction=t.ahead.action;board.aheadStyle=t.ahead.style;}
+  if(t.ahead?.exact&&t.menu.has(t.ahead.action)){board.aheadAction=t.ahead.action;board.aheadStyle=t.ahead.style;}
   t.sent=true;
   const m=await planPipe.rpc({kind:'plan-choice',ticket:t.id,board,expiresAt:t.expiresAt},left);
   if(t.retired || t.generation!==planGeneration || !planPipe.state?.enabled)return {cloudNote:'本巡已结束'};
@@ -415,6 +426,7 @@ async function fetchCloud(t){
   const label=(reported||('请求 '+requested))+(['fast','priority'].includes(m.data.reportedTier)?' · Fast':'')+
     (t.s.players===3?' · 三麻':t.s.eventRule?' · '+coachEvents.names[t.s.eventRule]:'');
   const result=decisionReply(t.s,t.items,preferred,t.start,'ChatGPT 订阅 · '+label);
+  if(result.rechecked){meldPlans.delete(t.owner);return result;}
   if(result.advice?.pass && board.calls.some(row=>row[0]==='pass' && row[3])){
     const noRon=board.calls.find(row=>row[0].includes(' then ') && row[6]===0 && row[1]===1 && row[2]>0);
     if(noRon){

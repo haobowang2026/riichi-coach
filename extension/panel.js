@@ -376,6 +376,7 @@
     let committed=false;
     function displayChoice(result,hint,phase,reason=null){
       if(committed||!stillCurrent(token))return;
+      if(result.rechecked){hint='按最新桌况调整';phase='local';reason='table_review';}
       const elapsed=memo.final?.elapsed??Math.max(0,Math.round(performance.now()-memo.received));
       paintChoice(result,hint,elapsed);
       const a=result?.advice,receipt=result?.cloudReceipt,action=a&&actionText(a);
@@ -392,7 +393,7 @@
         ...(result?.cloudReview?{cloudReview:result.cloudReview}:{}),
         ...(result?.prior?{prior:result.prior,aheadAgreed:!!result.aheadAgreed}:{}),
         ...(selected==='dragon'?{dragonSeat:m.state.dragonSeat}:{}),...(selected==='arcana'?{spellCode:m.state.spellCode}:{}),
-        source:receipt?'cloud':result.engine==='本机 S42'?'s42':eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
+        source:receipt?'cloud':result.engine==='本机 S42'?'s42':result.rechecked||eventName&&!coachEvents.ordinary(selected)||['本机规则','本机打点策略'].includes(result.engine)||m.state.players!==4?'rules':'v1',
         requestedModel:receipt?.requested,reportedModel:receipt?.reported,reportedTier:receipt?.tier,transport:receipt?.transport,
         requestedEffort:receipt?.requestedEffort,reportedEffort:receipt?.effort,
         elapsedMs:elapsed}};

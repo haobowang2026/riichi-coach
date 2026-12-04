@@ -118,8 +118,14 @@ function aheadEvidence(s,items,menu,action){
     c={...c,follow:cut,ready:null};c.metrics=evaluate(afterMove(c),c.groups,s,knownCounts(s),cut);
   }
   const m=c.metrics;
-  const facts=[m.distance,!!m.furiten,!!m.open,m.outs>0,m.yakuOuts>0,cut?tileCost(cut,s):0,
+  const facts=[m.distance,!!m.furiten,!!m.open,m.outs,m.yakuOuts,cut?tileCost(cut,s):0,
     cut?threats(s).filter(i=>safeFor(cut,s,i)):[],c.type===0||c.type===5?null:cut];
+  if(regularDesk(s)){
+    const opponents=threats(s),known=knownCounts(s);
+    const cuts=s.kind==='rank'?[...new Set(s.hand)].sort():cut?[cut]:[];
+    facts.push(opponents.map(i=>[i,...cuts.map(t=>riverRisk(s,t,i,known))]));
+    if(s.kind==='call')facts.push(items.map(x=>[x.key,x.follow,x.metrics.distance,x.metrics.outs,x.metrics.yakuOuts,!!x.metrics.furiten]));
+  }
   if(m.distance===0&&c.type!==5){
     const ready=c.ready||readyValue(afterMove(c),c.groups,s,knownCounts(s),cut,c.origin);
     const line=ready.plans.find(w=>w.reach===!!move.reach);
